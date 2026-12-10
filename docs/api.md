@@ -83,6 +83,7 @@ read its current mode. The canvas needs focus for keyboard shortcuts.
 | `direct_select` | Pass `featureId` or `featureIds` to edit a line, polygon, or MultiPolygon. Drag a handle to edit a vertex. Drag the feature body to move the whole feature. |
 | `draw_point` | Click once to finish a point. |
 | `draw_line_string` | Click at least two vertices, then press Enter or right-click to finish. |
+| `extend_line` | Pass a LineString `featureId`. Click either endpoint and add vertices. Pass `endpoint: 'start'` or `'end'` to choose the endpoint in code. Finish with Enter or right-click. |
 | `draw_polygon` | Click at least three vertices, then press Enter or right-click to finish. |
 | `draw_rectangle` | Click the ends of the first edge. Click a point on the opposite edge to finish a rectangle. The result is a Polygon. Optional `angleTolerance` sets the angle tolerance in degrees. Pass `featureId` to make a rectangular hole in an existing Polygon. |
 | `draw_circle` | Click the center, then click the edge. Saves a 64-segment Polygon with `shapeType: 'circle'`, `circleCenter`, and `circleRadiusMeters` in its properties. |
@@ -147,6 +148,6 @@ while the editor is detached.
 | `draw.modechange` | The new `mode` and `previousMode`. |
 | `draw.historychange` | `canUndo` and `canRedo` after history changes. |
 | `draw.resizepreview` | `featureId` and the current `radiusMeters` as a circle resizes. The radius is `null` for rectangles. |
-| `draw.error` | A `DrawErrorCode` when the editor rejects a hole. |
+| `draw.error` | A `DrawErrorCode` when the editor rejects a hole or the line to extend is unavailable. |
 
 For examples of using these methods together, see the [integration guide](integration.md).

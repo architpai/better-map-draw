@@ -10,10 +10,17 @@
 
 import { BaseMode } from './BaseMode.js';
 import { resolveDrawingInput, showDrawingSnap } from './drawingSnap.js';
+import { queryDrawFeatures } from './featureHits.js';
 import type { Feature, LineString, Point, Position } from 'geojson';
 import type { DrawFeature, DrawPointerEvent } from '../core/types.js';
+import type { DrawFeature as StoredFeature } from '../core/FeatureStore.js';
 
 type LinePreview = Feature<LineString | Point, Record<string, unknown>>;
+type Endpoint = 'start' | 'end';
+type LineTarget =
+    | { kind: 'new' }
+    | { kind: 'missing' }
+    | { kind: 'extension'; feature: StoredFeature; original: LineString; endpoint: Endpoint | null };
 
 interface DrawLineStringState {
     line: LinePreview | null;
@@ -22,13 +29,27 @@ interface DrawLineStringState {
 }
 
 export class DrawLineStringMode extends BaseMode<DrawLineStringState> {
-    onSetup(): DrawLineStringState {
+    private target: LineTarget = { kind: 'new' };
+
+    onSetup({ featureId, endpoint }: Record<string, unknown> = {}): DrawLineStringState {
         this.state = {
             line: null,
             vertices: [],
             currentMousePos: null
         };
 
+        if (this.draw.getMode() === 'extend_line') {
+            const feature = typeof featureId === 'number' || typeof featureId === 'string'
+                ? this.draw.store.get(featureId) : null;
+            if (feature?.geometry.type !== 'LineString' || feature.geometry.coordinates.length < 2) {
+                this.target = { kind: 'missing' };
+                this.draw.events.fire('draw.error', { code: 'line_target_missing' });
+            } else {
+                this.target = { kind: 'extension', feature, original: feature.geometry, endpoint: null };
+                if (endpoint === 'start' || endpoint === 'end') this.chooseEndpoint(endpoint);
+                this.draw.select(feature.id);
+            }
+        }
         return this.state;
     }
 
@@ -37,7 +58,22 @@ export class DrawLineStringMode extends BaseMode<DrawLineStringState> {
     }
 
     onClick(e: DrawPointerEvent): void {
-        const { coordinates, snap } = resolveDrawingInput(this.draw, e);
+        const target = this.target;
+        if (target.kind === 'missing') return;
+        if (target.kind === 'extension' && target.endpoint === null) {
+            const hit = queryDrawFeatures(this.draw, e.point).find(feature => feature.properties?.meta === 'line-endpoint');
+            const endpoint = hit?.properties.endpoint;
+            if (endpoint === 'start' || endpoint === 'end') {
+                this.chooseEndpoint(endpoint);
+                this.draw._render();
+            }
+            return;
+        }
+
+        const { coordinates, snap } = resolveDrawingInput(this.draw, e, target.kind === 'extension' ? target.feature.id : undefined);
+        const previous = this.state.vertices[this.state.vertices.length - 1];
+        if (target.kind === 'extension' && previous &&
+            previous[0] === coordinates[0] && previous[1] === coordinates[1]) return;
         this.state.vertices.push(coordinates);
         this.state.currentMousePos = null;
         showDrawingSnap(this.draw, snap);
@@ -46,7 +82,9 @@ export class DrawLineStringMode extends BaseMode<DrawLineStringState> {
     }
 
     onMouseMove(e: DrawPointerEvent): void {
-        const { coordinates, snap } = resolveDrawingInput(this.draw, e);
+        const target = this.target;
+        if (target.kind === 'missing' || (target.kind === 'extension' && target.endpoint === null)) return;
+        const { coordinates, snap } = resolveDrawingInput(this.draw, e, target.kind === 'extension' ? target.feature.id : undefined);
         this.state.currentMousePos = coordinates;
         showDrawingSnap(this.draw, snap);
         if (this.state.vertices.length === 0) return;
@@ -70,7 +108,8 @@ export class DrawLineStringMode extends BaseMode<DrawLineStringState> {
         } else if (e.key === 'Enter' && this.state.vertices.length >= 2) {
             e.preventDefault();
             this._finishLine();
-        } else if ((e.key === 'Delete' || e.key === 'Backspace') && this.state.vertices.length > 0) {
+        } else if ((e.key === 'Delete' || e.key === 'Backspace') &&
+            this.state.vertices.length > (this.target.kind === 'extension' ? 1 : 0)) {
             e.preventDefault();
             this.state.vertices.pop();
             this._updatePreview(this.state.currentMousePos ? true : false);
@@ -79,6 +118,14 @@ export class DrawLineStringMode extends BaseMode<DrawLineStringState> {
     }
 
     toDisplayFeatures(): DrawFeature[] {
+        const target = this.target;
+        if (target.kind === 'extension' && target.endpoint === null) {
+            const coordinates = target.original.coordinates;
+            return [
+                { type: 'Feature', geometry: { type: 'Point', coordinates: coordinates[0] }, properties: { meta: 'line-endpoint', endpoint: 'start' } },
+                { type: 'Feature', geometry: { type: 'Point', coordinates: coordinates[coordinates.length - 1] }, properties: { meta: 'line-endpoint', endpoint: 'end' } }
+            ];
+        }
         const features: DrawFeature[] = [];
 
         if (this.state.line) {
@@ -92,6 +139,14 @@ export class DrawLineStringMode extends BaseMode<DrawLineStringState> {
         }
 
         return features;
+    }
+
+    private chooseEndpoint(endpoint: Endpoint): void {
+        if (this.target.kind !== 'extension') return;
+        this.target.endpoint = endpoint;
+        const coordinates = this.target.original.coordinates;
+        this.state.vertices = [coordinates[endpoint === 'start' ? 0 : coordinates.length - 1]];
+        this._updatePreview();
     }
 
     private _updatePreview(includeMouse = false): void {
@@ -133,6 +188,23 @@ export class DrawLineStringMode extends BaseMode<DrawLineStringState> {
 
     private _finishLine(): void {
         if (this.state.vertices.length < 2) return;
+        const target = this.target;
+        if (target.kind === 'extension') {
+            const { feature, original } = target;
+            if (this.draw.store.get(feature.id) !== feature || feature.geometry !== original) {
+                this.draw.events.fire('draw.error', { code: 'line_target_missing' });
+                this._cancelDrawing();
+                return;
+            }
+            const added = this.state.vertices.slice(1);
+            const coordinates = target.endpoint === 'start'
+                ? [...added.reverse(), ...original.coordinates]
+                : [...original.coordinates, ...added];
+            this.draw.store.update(feature.id, { geometry: { type: 'LineString', coordinates } });
+            this.draw.events.fire('draw.update', { features: [this.draw.get(feature.id)], action: 'change_coordinates' });
+            this.draw.changeMode('direct_select', { featureId: feature.id });
+            return;
+        }
 
         const feature: Feature<LineString, Record<string, unknown>> = {
             type: 'Feature',
@@ -160,7 +232,6 @@ export class DrawLineStringMode extends BaseMode<DrawLineStringState> {
     }
 
     private _cancelDrawing(): void {
-
         this.state.vertices = [];
         this.state.line = null;
         this.state.currentMousePos = null;

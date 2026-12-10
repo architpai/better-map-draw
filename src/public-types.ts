@@ -16,6 +16,7 @@ export type DrawModeName =
   | 'draw_rectangle'
   | 'draw_circle'
   | 'draw_line_string'
+  | 'extend_line'
   | 'draw_point'
   | 'resize_shape'
   | 'simple_select'
@@ -131,6 +132,7 @@ export interface DrawModeOptions {
   draw_rectangle: DrawRectangleModeOptions;
   draw_circle: Record<string, never>;
   draw_line_string: Record<string, never>;
+  extend_line: { featureId: FeatureId; endpoint?: 'start' | 'end' };
   draw_point: Record<string, never>;
   resize_shape: { featureId: FeatureId };
   simple_select: SimpleSelectModeOptions;
@@ -165,7 +167,8 @@ export type DrawErrorCode =
   | 'hole_touches_boundary'
   | 'hole_self_intersects'
   | 'hole_overlaps_hole'
-  | 'hole_target_missing';
+  | 'hole_target_missing'
+  | 'line_target_missing';
 
 export interface DrawErrorEvent {
   type: 'draw.error';

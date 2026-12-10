@@ -75,6 +75,7 @@ const modeHints = {
 	resize_shape: 'Drag the circle edge handle or a rectangle corner. Press Escape to cancel a resize.',
 	draw_point: 'Click the map to place a point.',
 	draw_line_string: 'Click at least two vertices. Press Enter to finish the line.',
+	extend_line: 'Click either endpoint, then add vertices. Press Enter to save the extension.',
 	draw_polygon: 'Click at least three vertices. Press Enter to finish the polygon.',
 	draw_rectangle: 'Click the two ends of one edge. Then click on the opposite edge.',
 	draw_circle: 'Click the center. Move to set the radius, then click the edge. Press Escape to cancel.',
@@ -129,6 +130,7 @@ function syncControls() {
 		button.hidden = mapToolbarActive && button.hasAttribute('data-map-toolbar-tool');
 		button.disabled = !attached || (holeModes.has(tool) && type !== 'Polygon') ||
 			(tool === 'direct_select' && !vertexTypes.has(type)) ||
+			(tool === 'extend_line' && type !== 'LineString') ||
 			(tool === 'resize_shape' && (!selected || !draw.canResize(selected.id)));
 	}
 	addExample.disabled = !attached || Boolean(draw.get(examplePolygon.id));
@@ -167,7 +169,9 @@ for (const button of modeButtons) {
 		error.textContent = '';
 		const mode = button.dataset.mode;
 		const [featureId] = draw.getSelectedIds();
-		if (mode === 'direct_select' || mode === 'resize_shape' || holeModes.has(mode)) draw.changeMode(mode, { featureId });
+		if (mode === 'direct_select' || mode === 'resize_shape' || mode === 'extend_line' || holeModes.has(mode)) {
+			draw.changeMode(mode, { featureId });
+		}
 		else draw.changeMode(mode);
 		map.getCanvas().focus({ preventScroll: true });
 	});

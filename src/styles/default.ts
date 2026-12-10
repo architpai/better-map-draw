@@ -10,6 +10,12 @@ export type DrawStyle = LayerSpecification extends infer Layer
 
 export const defaultStyles = [
     {
+        id: 'gpis-draw-line-endpoint',
+        type: 'circle',
+        filter: ['==', 'meta', 'line-endpoint'],
+        paint: { 'circle-radius': 8, 'circle-color': '#007bff', 'circle-stroke-width': 2, 'circle-stroke-color': '#fff' }
+    },
+    {
         id: 'gpis-draw-resize-center',
         type: 'circle',
         filter: ['==', 'meta', 'resize-center'],

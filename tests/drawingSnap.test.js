@@ -102,6 +102,63 @@ describe('Drawing with snapping', () => {
         expect(draw.getAll().features[0].geometry).toEqual(draft.geometry);
     });
 
+    it.each(['start', 'end'])('continues the %s of a line as a single snapped edit', endpoint => {
+        const { draw, map } = setup(point([20, 11]), 'vertices');
+        editor = draw;
+        const original = {
+            type: 'Feature', id: 0, properties: { name: 'path' },
+            geometry: { type: 'LineString', coordinates: [[10, 0, 7], [30, 0, 8]] }
+        };
+        draw.add(original);
+        draw.clearHistory();
+        const updates = [];
+        draw.on('draw.update', event => updates.push(event.action));
+
+        if (endpoint === 'start') {
+            draw.changeMode('extend_line', { featureId: 0, endpoint });
+        } else {
+            draw.changeMode('extend_line', { featureId: 0 });
+            const queryReference = map.queryRenderedFeatures.getMockImplementation();
+            map.queryRenderedFeatures.mockImplementation((region, options) => options.layers.includes('reference')
+                ? queryReference(region, options)
+                : [{ properties: { meta: 'line-endpoint', endpoint: 'end' } }]);
+            pointer(map, 'click', [30, 0]);
+        }
+        pointer(map, 'mousemove', [21, 11]);
+        pointer(map, 'click', [21, 11]);
+        expect(draw.get(0)).toEqual(original);
+        expect(draw.canUndo()).toBe(false);
+        pointer(map, 'contextmenu', [21, 11]);
+
+        const added = [20, 11];
+        expect(draw.getAll().features).toEqual([{
+            ...original,
+            geometry: {
+                type: 'LineString',
+                coordinates: endpoint === 'start'
+                    ? [added, ...original.geometry.coordinates]
+                    : [...original.geometry.coordinates, added]
+            }
+        }]);
+        expect(updates).toEqual(['change_coordinates']);
+        expect(draw.undo()).toBe(true);
+        expect(draw.get(0)).toEqual(original);
+        expect(draw.canUndo()).toBe(false);
+    });
+
+    it('leaves a line intact when the user cancels an extension', () => {
+        const { draw, map } = setup(point([0, 0]));
+        editor = draw;
+        const geometry = { type: 'LineString', coordinates: [[10, 0], [30, 0]] };
+        const [id] = draw.add({ type: 'Feature', geometry, properties: {} });
+        draw.clearHistory();
+        draw.changeMode('extend_line', { featureId: id, endpoint: 'end' });
+        pointer(map, 'click', [40, 0]);
+        map.getCanvas().dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }));
+        expect(draw.get(id).geometry).toEqual(geometry);
+        expect(draw.canUndo()).toBe(false);
+    });
+
     it('previews both snapped circle clicks and commits one polygon at the previewed radius', async () => {
         const center = [10, 10];
         const edge = [20, 10];

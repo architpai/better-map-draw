@@ -55,6 +55,8 @@ export function loadAndSelect(draw: GPISDraw, collection: FeatureCollection) {
 - To edit individual vertices, call
   `draw.changeMode('direct_select', { featureId })` on a line, polygon, or
   existing MultiPolygon. Drag a vertex handle.
+- To continue an existing line, call `draw.changeMode('extend_line', { featureId })`.
+  Click either endpoint, then add vertices. Press Enter to save the extension.
 - To draw a circle, call `draw.changeMode('draw_circle')`. Click the center.
   Move the pointer to preview the radius, then click the edge. GPIS Draw
   saves a GeoJSON Polygon. To change its radius, enter

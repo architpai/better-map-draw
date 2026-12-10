@@ -795,6 +795,7 @@ export default class GPISDraw {
         this.addMode('draw_polygon', DrawPolygonMode);
         this.addMode('draw_hole', DrawHoleMode);
         this.addMode('draw_line_string', DrawLineStringMode);
+        this.addMode('extend_line', DrawLineStringMode);
         this.addMode('draw_rectangle', DrawRectangleMode);
         this.addMode('draw_circle', DrawCircleMode);
         this.addMode('draw_circle_hole', DrawCircleMode);
