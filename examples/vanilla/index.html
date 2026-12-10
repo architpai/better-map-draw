@@ -87,6 +87,7 @@
 				<div class="buttons">
 					<button type="button" data-mode="simple_select" aria-pressed="false" disabled>Select</button>
 					<button type="button" data-mode="direct_select" aria-pressed="false" disabled>Edit vertices</button>
+					<button type="button" data-mode="resize_shape" aria-pressed="false" disabled>Resize shape</button>
 					<button type="button" data-mode="draw_point" data-map-toolbar-tool aria-pressed="false" disabled>Point</button>
 					<button type="button" data-mode="draw_line_string" data-map-toolbar-tool aria-pressed="false" disabled>Line</button>
 					<button type="button" data-mode="draw_polygon" data-map-toolbar-tool aria-pressed="false" disabled>Polygon</button>
@@ -99,6 +100,7 @@
 					<button type="button" id="redo" disabled>Redo</button>
 				</div>
 				<p id="mode-hint">Choose a tool to draw on the map.</p>
+				<output id="resize-radius" aria-live="off" hidden></output>
 			</fieldset>
 
 			<fieldset>

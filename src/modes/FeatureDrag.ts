@@ -1,17 +1,20 @@
 import type { BBox, Geometry, Position } from 'geojson';
-import type { DrawFeature, FeatureId } from '../core/FeatureStore.js';
+import type { DrawFeature, FeatureId, FeatureUpdates } from '../core/FeatureStore.js';
 import type { DrawEngine, DrawPointerEvent, ScreenPoint } from '../core/types.js';
+import { resizableShape, translateCircle } from '../utils/resizableShape.js';
+import type { CircleShape } from '../utils/resizableShape.js';
 
 type MoveGeometry = Extract<Geometry, { type: 'Point' | 'LineString' | 'Polygon' | 'MultiPolygon' }>;
 
 interface Drag {
     feature: DrawFeature;
     original: MoveGeometry;
+    circle: CircleShape | null;
     anchor: DrawPointerEvent['lngLat'];
     start: ScreenPoint;
     restorePan: boolean;
     moved: boolean;
-    draft: MoveGeometry | null;
+    draft: FeatureUpdates | null;
 }
 
 const DRAG_TOLERANCE = 3;
@@ -60,7 +63,7 @@ export class FeatureDrag {
         if (!drag?.draft || this.draw.store.get(drag.feature.id) !== drag.feature || drag.feature.geometry !== drag.original) {
             return null;
         }
-        return { ...drag.feature, geometry: drag.draft };
+        return { ...drag.feature, ...drag.draft, properties: { ...drag.feature.properties, ...drag.draft.properties } };
     }
 
     resetClick(): void {
@@ -81,12 +84,14 @@ export class FeatureDrag {
 
         const feature = this.draw.store.get(featureId);
         if (!feature || !canMove(feature.geometry)) return false;
+        const shape = resizableShape(feature);
 
         const restorePan = this.draw.map.dragPan.isEnabled();
         if (restorePan) this.draw.map.dragPan.disable();
         this.drag = {
             feature,
             original: feature.geometry,
+            circle: shape?.kind === 'circle' ? shape : null,
             anchor: { ...event.lngLat },
             start: { ...event.point },
             restorePan,
@@ -117,7 +122,13 @@ export class FeatureDrag {
         const worldOffset = 360 * Math.round((event.lngLat.lng - cursor.lng) / 360);
         const deltaLng = cursor.lng + worldOffset - drag.anchor.lng;
         const deltaLat = cursor.lat - drag.anchor.lat;
-        drag.draft = deltaLng || deltaLat ? translateGeometry(drag.original, deltaLng, deltaLat) : null;
+        if (deltaLng || deltaLat) {
+            drag.draft = drag.original.type === 'Polygon' && drag.circle
+                ? translateCircle(drag.original, drag.circle, deltaLng, deltaLat)
+                : { geometry: translateGeometry(drag.original, deltaLng, deltaLat) };
+        } else {
+            drag.draft = null;
+        }
         return true;
     }
 
@@ -128,7 +139,7 @@ export class FeatureDrag {
         this.release(drag);
         const current = this.draw.store.get(drag.feature.id);
         if (drag.draft && current === drag.feature && current.geometry === drag.original) {
-            this.draw.store.update(current.id, { geometry: drag.draft });
+            this.draw.store.update(current.id, drag.draft);
             this.draw.events.fire('draw.update', { features: [current], action: 'move' });
         }
         return true;

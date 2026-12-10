@@ -57,7 +57,9 @@ export function loadAndSelect(draw: GPISDraw, collection: FeatureCollection) {
   existing MultiPolygon. Drag a vertex handle.
 - To draw a circle, call `draw.changeMode('draw_circle')`. Click the center.
   Move the pointer to preview the radius, then click the edge. GPIS Draw
-  saves a GeoJSON Polygon. Move it or edit its vertices as a polygon.
+  saves a GeoJSON Polygon. To change its radius, enter
+  `draw.changeMode('resize_shape', { featureId })`. Drag the edge handle.
+  For a rectangle, enter the same mode and drag a corner.
 - To draw a polygon hole, call
   `draw.changeMode('draw_hole', { featureId })`. Click at least three vertices
   strictly inside the outer ring, away from existing holes. Press Enter to

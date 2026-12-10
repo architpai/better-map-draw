@@ -1,7 +1,8 @@
 import type { Polygon, Position } from 'geojson';
 import type { FeatureId } from '../core/FeatureStore.js';
 import type { DrawFeature, DrawPointerEvent } from '../core/types.js';
-import { createCirclePolygon } from '../utils/geometry.js';
+import { calculateGeodesicDistance, createCirclePolygon } from '../utils/geometry.js';
+import { circleProperties } from '../utils/resizableShape.js';
 import { BaseMode } from './BaseMode.js';
 import { commitHole } from './commitHole.js';
 import { resolveDrawingInput, showDrawingSnap } from './drawingSnap.js';
@@ -37,7 +38,8 @@ export class DrawCircleMode extends BaseMode<CircleState> {
             return;
         }
 
-        const geometry = createCirclePolygon(this.state.center, coordinates);
+        const { center } = this.state;
+        const geometry = createCirclePolygon(center, coordinates);
         if (!geometry) {
             if (this.holeTarget) this.draw.events.fire('draw.error', { code: 'hole_invalid' });
             this.state.preview = null;
@@ -57,7 +59,7 @@ export class DrawCircleMode extends BaseMode<CircleState> {
         const feature: DrawFeature = {
             type: 'Feature',
             geometry,
-            properties: { shapeType: 'circle' }
+            properties: circleProperties(center, calculateGeodesicDistance(center, geometry.coordinates[0][0]))
         };
         const ids = this.draw.add(feature);
         this.draw.events.fire('draw.create', { features: [{ ...feature, id: ids[0] }] });

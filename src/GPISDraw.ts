@@ -17,12 +17,14 @@ import { DrawHoleMode } from './modes/DrawHoleMode.js';
 import { DrawLineStringMode } from './modes/DrawLineStringMode.js';
 import { DrawRectangleMode } from './modes/DrawRectangleMode.js';
 import { DrawCircleMode } from './modes/DrawCircleMode.js';
+import { ResizeShapeMode } from './modes/ResizeShapeMode.js';
 import { DrawPointMode } from './modes/DrawPointMode.js';
 import { SimpleSelectMode } from './modes/SimpleSelectMode.js';
 import { DirectSelectMode } from './modes/DirectSelectMode.js';
 import { StaticMode } from './modes/StaticMode.js';
 import { SnapPlugin } from './plugins/SnapPlugin.js';
 import { VertexPlugin } from './plugins/VertexPlugin.js';
+import { resizableShape } from './utils/resizableShape.js';
 import type { Feature, FeatureCollection, Geometry, Point, Position } from 'geojson';
 import type { Map as MapLibreMap, MapMouseEvent } from 'maplibre-gl';
 import type { BaseMode } from './modes/BaseMode.js';
@@ -391,6 +393,10 @@ export default class GPISDraw {
      */
     get(id: FeatureId): DrawFeature | null {
         return this.store.get(id);
+    }
+
+    canResize(id: FeatureId): boolean {
+        return resizableShape(this.get(id)) !== null;
     }
 
     /**
@@ -792,6 +798,7 @@ export default class GPISDraw {
         this.addMode('draw_rectangle', DrawRectangleMode);
         this.addMode('draw_circle', DrawCircleMode);
         this.addMode('draw_circle_hole', DrawCircleMode);
+        this.addMode('resize_shape', ResizeShapeMode);
         this.addMode('draw_point', DrawPointMode);
         this.addMode('simple_select', SimpleSelectMode);
         this.addMode('direct_select', DirectSelectMode);
@@ -916,7 +923,7 @@ export default class GPISDraw {
      */
     private _onKeyDown(e: KeyboardEvent): void {
         if (!this.enabled || !this.currentMode) return;
-        if ((this.currentModeName === 'simple_select' || this.currentModeName === 'direct_select') &&
+        if ((this.currentModeName === 'simple_select' || this.currentModeName === 'direct_select' || this.currentModeName === 'resize_shape') &&
             (e.metaKey || e.ctrlKey) && !e.altKey) {
             const key = e.key.toLowerCase();
             if (key === 'z' || key === 'y') {

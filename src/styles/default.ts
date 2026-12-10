@@ -9,6 +9,18 @@ export type DrawStyle = LayerSpecification extends infer Layer
     : never;
 
 export const defaultStyles = [
+    {
+        id: 'gpis-draw-resize-center',
+        type: 'circle',
+        filter: ['==', 'meta', 'resize-center'],
+        paint: { 'circle-radius': 4, 'circle-color': '#fff', 'circle-stroke-width': 2, 'circle-stroke-color': '#007bff' }
+    },
+    {
+        id: 'gpis-draw-resize-handle',
+        type: 'circle',
+        filter: ['==', 'meta', 'resize-handle'],
+        paint: { 'circle-radius': 7, 'circle-color': '#007bff', 'circle-stroke-width': 2, 'circle-stroke-color': '#fff' }
+    },
     // Inactive polygon fill
     {
         id: 'gpis-draw-polygon-fill-inactive',

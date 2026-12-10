@@ -17,6 +17,7 @@ export type DrawModeName =
   | 'draw_circle'
   | 'draw_line_string'
   | 'draw_point'
+  | 'resize_shape'
   | 'simple_select'
   | 'direct_select'
   | 'static';
@@ -131,6 +132,7 @@ export interface DrawModeOptions {
   draw_circle: Record<string, never>;
   draw_line_string: Record<string, never>;
   draw_point: Record<string, never>;
+  resize_shape: { featureId: FeatureId };
   simple_select: SimpleSelectModeOptions;
   direct_select: DirectSelectModeOptions;
   static: Record<string, never>;
@@ -152,7 +154,7 @@ export interface DrawFeaturesEvent {
 export interface DrawUpdateEvent {
   type: 'draw.update';
   features: GeoJSON.Feature[];
-  action: 'change_coordinates' | 'move' | 'add_hole' | 'delete_hole' | 'undo' | 'redo';
+  action: 'change_coordinates' | 'move' | 'resize' | 'add_hole' | 'delete_hole' | 'undo' | 'redo';
   target: Map | null;
 }
 
@@ -179,6 +181,7 @@ export interface GPISDrawEventMap {
   'draw.update': DrawUpdateEvent;
   'draw.error': DrawErrorEvent;
   'draw.historychange': { type: 'draw.historychange'; canUndo: boolean; canRedo: boolean; target: Map | null };
+  'draw.resizepreview': { type: 'draw.resizepreview'; featureId: FeatureId | null; radiusMeters: number | null; target: Map | null };
 }
 
 export type GpisDrawInstance = GPISDraw;

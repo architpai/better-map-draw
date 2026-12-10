@@ -44,6 +44,7 @@ one. Adding a feature with an existing ID replaces that feature.
 | --- | --- |
 | `add(featureOrCollection)` | Stores a GeoJSON feature or feature collection. Returns the IDs in input order. |
 | `get(id)` | Returns the feature or `null`. |
+| `canResize(id)` | Reports whether the feature is a circle or rectangle that the shape resize tool can edit. |
 | `getAll()` | Returns the stored features as a GeoJSON `FeatureCollection`. Draw drafts and rendered handles stay outside this collection. |
 | `delete(idOrIds)` | Deletes one feature or an array of features by ID. |
 | `deleteAll()` | Deletes all stored features. |
@@ -84,7 +85,8 @@ read its current mode. The canvas needs focus for keyboard shortcuts.
 | `draw_line_string` | Click at least two vertices, then press Enter or right-click to finish. |
 | `draw_polygon` | Click at least three vertices, then press Enter or right-click to finish. |
 | `draw_rectangle` | Click the ends of the first edge. Click a point on the opposite edge to finish a rectangle. The result is a Polygon. Optional `angleTolerance` sets the angle tolerance in degrees. Pass `featureId` to make a rectangular hole in an existing Polygon. |
-| `draw_circle` | Click the center, then click the edge. Saves a 64-segment Polygon with `properties.shapeType` set to `circle`. The geographic distance between the clicks sets the radius. |
+| `draw_circle` | Click the center, then click the edge. Saves a 64-segment Polygon with `shapeType: 'circle'`, `circleCenter`, and `circleRadiusMeters` in its properties. |
+| `resize_shape` | Pass a circle or rectangle `featureId`. Drag the circle's edge handle or a rectangle corner. The opposite rectangle corner stays fixed. The original holes must fit inside the resized shape. |
 | `draw_hole` | Pass the `featureId` of an existing Polygon. Use the same finish actions as `draw_polygon` to add an interior ring. |
 | `draw_circle_hole` | Pass the `featureId` of an existing Polygon. Click the center, then the edge. The circular interior ring must fit inside the Polygon and avoid its existing holes. |
 | `static` | Displays stored features without interactive edits. |
@@ -139,11 +141,12 @@ while the editor is detached.
 | Event | Payload and timing |
 | --- | --- |
 | `draw.create` | `features` created by a drawing tool or a line split, or restored by undo or redo. An app call to `add()` returns IDs directly. |
-| `draw.update` | Updated `features` and an `action`. Actions include `change_coordinates`, `move`, `add_hole`, `delete_hole`, `undo`, and `redo`. |
+| `draw.update` | Updated `features` and an `action`. Actions include `change_coordinates`, `move`, `resize`, `add_hole`, `delete_hole`, `undo`, and `redo`. |
 | `draw.delete` | `features` removed by a delete operation. A line split reports deletion of the original feature before creation of the two new features. |
 | `draw.selectionchange` | The `features` in the reported selection. |
 | `draw.modechange` | The new `mode` and `previousMode`. |
 | `draw.historychange` | `canUndo` and `canRedo` after history changes. |
+| `draw.resizepreview` | `featureId` and the current `radiusMeters` as a circle resizes. The radius is `null` for rectangles. |
 | `draw.error` | A `DrawErrorCode` when the editor rejects a hole. |
 
 For examples of using these methods together, see the [integration guide](integration.md).

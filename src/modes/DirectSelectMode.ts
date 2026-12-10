@@ -8,6 +8,8 @@ import { FeatureDrag } from './FeatureDrag.js';
 import { GeometryDraft } from './GeometryDraft.js';
 import { featureHits, queryDrawFeatures } from './featureHits.js';
 import { closestPointOnSegment, parseCoordPath, calculatePolygonAngles, calculateAngleDisplayPosition, calculateEdgeLengths, calculateEdgeDisplayPosition } from '../utils/geometry.js';
+import { resizableShape, translateCircle } from '../utils/resizableShape.js';
+import type { CircleShape } from '../utils/resizableShape.js';
 import logger from '../core/logger.js';
 import type { Feature, Point, Position } from 'geojson';
 import type { MapGeoJSONFeature } from 'maplibre-gl';
@@ -117,6 +119,7 @@ export class DirectSelectMode extends BaseMode<DirectSelectState> {
     private moveModeSetupTimer: ReturnType<typeof setTimeout> | null = null;
     private readonly featureDrag = new FeatureDrag(this.draw);
     private readonly geometryDraft = new GeometryDraft(this.draw);
+    private movingCircle: CircleShape | null = null;
 
     onSetup(rawOptions: Record<string, unknown> = {}): DirectSelectState {
         const opts = rawOptions as unknown as DirectSelectOptions;
@@ -238,6 +241,7 @@ export class DirectSelectMode extends BaseMode<DirectSelectState> {
             this.state.moveMode = false;
             this.state.moveAnchorOffset = null;
             this.state.moveOriginalCoords = null;
+            this.movingCircle = null;
             this._restoreDragPan();
             this._clearAxisGuides();
             this.draw._getPlugin('vertex')?.clearActiveMoveState();
@@ -251,8 +255,8 @@ export class DirectSelectMode extends BaseMode<DirectSelectState> {
         return preview?.id === id ? preview : this.draw.get(id);
     }
 
-    private _commitGeometryDraft(action: 'move' | 'change_coordinates'): void {
-        const feature = this.geometryDraft.commit();
+    private _commitGeometryDraft(action: 'move' | 'change_coordinates', properties?: DrawFeature['properties']): void {
+        const feature = this.geometryDraft.commit(properties);
         if (feature) this.draw.events.fire('draw.update', { features: [feature], action });
     }
 
@@ -1316,6 +1320,8 @@ export class DirectSelectMode extends BaseMode<DirectSelectState> {
             this.state._lastFeatureHash = null;
         }
         this.state.moveOriginalCoords = feature.geometry.coordinates;
+        const shape = resizableShape(feature);
+        this.movingCircle = shape?.kind === 'circle' ? shape : null;
         this.state.moveAnchorOffset = { ...e.lngLat };
         this.state.moveMode = true;
         preview.properties = { ...feature.properties, moveMode: true };
@@ -1331,10 +1337,18 @@ export class DirectSelectMode extends BaseMode<DirectSelectState> {
 
         const dx = e.lngLat.lng - anchor.lng;
         const dy = e.lngLat.lat - anchor.lat;
-        preview.geometry = {
-            type: 'Polygon',
-            coordinates: rings.map(ring => ring.map(([lng, lat, ...rest]) => [lng + dx, lat + dy, ...rest]))
-        };
+        const original = this.draw.get(featureId)?.geometry;
+        if (this.movingCircle && original?.type === 'Polygon') {
+            const moved = translateCircle(original, this.movingCircle, dx, dy);
+            if (!moved) return;
+            preview.geometry = moved.geometry;
+            preview.properties = { ...preview.properties, ...moved.properties };
+        } else {
+            preview.geometry = {
+                type: 'Polygon',
+                coordinates: rings.map(ring => ring.map(([lng, lat, ...rest]) => [lng + dx, lat + dy, ...rest]))
+            };
+        }
         this._updateAngleFeatures(featureId);
         this._updateEdgeLengthFeatures(featureId);
         this.draw._render();
@@ -1348,7 +1362,11 @@ export class DirectSelectMode extends BaseMode<DirectSelectState> {
         this.state.moveAnchorOffset = null;
         this.state.moveOriginalCoords = null;
         if (cancel) this.geometryDraft.cancel();
-        else this._commitGeometryDraft('move');
+        else {
+            const { circleCenter, circleRadiusMeters } = this.geometryDraft.preview?.properties ?? {};
+            this._commitGeometryDraft('move', this.movingCircle ? { circleCenter, circleRadiusMeters } : undefined);
+        }
+        this.movingCircle = null;
 
         this._updateAngleFeatures(featureId);
         this._updateEdgeLengthFeatures(featureId);

@@ -72,6 +72,7 @@ const drawControl = new GPISDrawControl(draw);
 const modeHints = {
 	simple_select: 'Select a feature, then drag it. Press Escape during a move to cancel.',
 	direct_select: 'Drag a vertex to edit it or drag the feature body to move it. Press Escape during a move to cancel.',
+	resize_shape: 'Drag the circle edge handle or a rectangle corner. Press Escape to cancel a resize.',
 	draw_point: 'Click the map to place a point.',
 	draw_line_string: 'Click at least two vertices. Press Enter to finish the line.',
 	draw_polygon: 'Click at least three vertices. Press Enter to finish the polygon.',
@@ -87,6 +88,7 @@ const holeModes = new Set(['draw_hole', 'draw_circle_hole']);
 const modeButtons = [...document.querySelectorAll('button[data-mode]')];
 const editorStatus = document.querySelector('#editor-status');
 const hint = document.querySelector('#mode-hint');
+const resizeRadius = document.querySelector('#resize-radius');
 const error = document.querySelector('#error');
 const geojson = document.querySelector('#geojson');
 const addExample = document.querySelector('#import-example');
@@ -126,7 +128,8 @@ function syncControls() {
 		button.setAttribute('aria-pressed', String(mode === tool));
 		button.hidden = mapToolbarActive && button.hasAttribute('data-map-toolbar-tool');
 		button.disabled = !attached || (holeModes.has(tool) && type !== 'Polygon') ||
-			(tool === 'direct_select' && !vertexTypes.has(type));
+			(tool === 'direct_select' && !vertexTypes.has(type)) ||
+			(tool === 'resize_shape' && (!selected || !draw.canResize(selected.id)));
 	}
 	addExample.disabled = !attached || Boolean(draw.get(examplePolygon.id));
 	deleteSelected.hidden = mapToolbarActive;
@@ -138,6 +141,7 @@ function syncControls() {
 	const status = `${attached ? 'Attached' : 'Detached'} · ${count} ${count === 1 ? 'feature' : 'features'}`;
 	if (editorStatus.textContent !== status) editorStatus.textContent = status;
 	hint.textContent = attached ? modeHints[mode] : 'Attach the editor to draw or edit.';
+	if (mode !== 'resize_shape') resizeRadius.hidden = true;
 	geojson.textContent = JSON.stringify(collection, null, 2);
 }
 
@@ -149,6 +153,11 @@ draw.on('draw.error', ({ code }) => {
 	error.textContent = `Drawing error (${code})`;
 });
 
+draw.on('draw.resizepreview', ({ radiusMeters }) => {
+	resizeRadius.hidden = radiusMeters === null;
+	if (radiusMeters !== null) resizeRadius.value = `Radius ${radiusMeters.toFixed(1)} m`;
+});
+
 map.on('error', ({ error: mapError }) => {
 	error.textContent = mapError.message;
 });
@@ -158,7 +167,7 @@ for (const button of modeButtons) {
 		error.textContent = '';
 		const mode = button.dataset.mode;
 		const [featureId] = draw.getSelectedIds();
-		if (mode === 'direct_select' || holeModes.has(mode)) draw.changeMode(mode, { featureId });
+		if (mode === 'direct_select' || mode === 'resize_shape' || holeModes.has(mode)) draw.changeMode(mode, { featureId });
 		else draw.changeMode(mode);
 		map.getCanvas().focus({ preventScroll: true });
 	});

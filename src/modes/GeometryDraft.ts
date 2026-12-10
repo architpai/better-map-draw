@@ -1,5 +1,5 @@
 import type { Geometry } from 'geojson';
-import type { DrawFeature, DrawEngine } from '../core/types.js';
+import type { DrawFeature, DrawEngine, DrawProperties } from '../core/types.js';
 import type { DrawFeature as StoredFeature, FeatureId } from '../core/FeatureStore.js';
 
 export class GeometryDraft {
@@ -22,12 +22,12 @@ export class GeometryDraft {
         return feature;
     }
 
-    commit(): DrawFeature | null {
+    commit(properties?: DrawProperties): DrawFeature | null {
         const feature = this.preview;
         const original = this.edit?.original;
         this.cancel();
         if (!feature || feature.geometry === original || JSON.stringify(feature.geometry) === JSON.stringify(original)) return null;
-        this.draw.store.update(feature.id, { geometry: feature.geometry });
+        this.draw.store.update(feature.id, { geometry: feature.geometry, properties });
         return this.draw.get(feature.id);
     }
 
