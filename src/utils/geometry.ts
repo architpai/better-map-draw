@@ -251,7 +251,7 @@ function ringsIntersect(first: Position[], second: Position[]): boolean {
     return false;
 }
 
-function ringSelfIntersects(ring: Position[]): boolean {
+export function ringSelfIntersects(ring: Position[]): boolean {
     const segmentCount = ring.length - 1;
     for (let i = 0; i < segmentCount; i++) {
         for (let j = i + 1; j < segmentCount; j++) {
@@ -739,6 +739,12 @@ export function createCirclePolygon(center: Position, edge: Position): Polygon |
     }
 
     return { type: 'Polygon', coordinates: [closeRing(ring)] };
+}
+
+export function createCircleFromRadius(center: Position, radiusMeters: number): Polygon | null {
+    const latitudeSpan = radiusMeters / EARTH_RADIUS_METERS * 180 / Math.PI;
+    if (!(latitudeSpan > 0 && latitudeSpan < 90 - Math.abs(center[1]))) return null;
+    return createCirclePolygon(center, [center[0], center[1] + latitudeSpan]);
 }
 
 /**
