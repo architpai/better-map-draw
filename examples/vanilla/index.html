@@ -1,0 +1,119 @@
+<!doctype html>
+<html lang="en">
+<head>
+	<meta charset="utf-8">
+	<meta name="viewport" content="width=device-width, initial-scale=1">
+	<title>GPIS Draw demo</title>
+	<link rel="stylesheet" href="../../node_modules/maplibre-gl/dist/maplibre-gl.css">
+	<style>
+		:root {
+			font-family: "DM Sans", "Source Sans 3", system-ui, sans-serif;
+			color: #222e29;
+			background: #f7f5eb;
+			--ink: #222e29;
+			--paper: #fffcf2;
+			--edge: #a8aaa0;
+			--green: #194c40;
+		}
+
+		* { box-sizing: border-box; }
+		body { margin: 0; }
+		main { display: grid; grid-template-columns: 19rem minmax(0, 1fr); min-height: 100dvh; }
+		.controls { padding: 1.5rem; border-inline-end: 1px solid var(--edge); }
+		h1 { font-size: 1.75rem; margin: 0 0 .35rem; letter-spacing: -.035em; }
+		p { margin: 0 0 1rem; line-height: 1.45; }
+		#editor-status { font-size: .875rem; font-weight: 600; }
+		fieldset { padding: 0; margin: 0 0 1.25rem; border: 0; min-inline-size: 0; }
+		legend { padding: 0; margin: 0 0 .45rem; font-size: .875rem; font-weight: 650; }
+		.buttons { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .375rem; }
+
+		button {
+			min-height: 2.5rem;
+			padding: .375rem .5rem;
+			border: 1px solid var(--edge);
+			border-radius: 3px;
+			font: inherit;
+			font-size: .875rem;
+			line-height: 1.2;
+			color: var(--ink);
+			background: var(--paper);
+		}
+
+		button:enabled, summary, label { cursor: pointer; }
+		button:enabled:hover { border-color: var(--green); }
+		button[aria-pressed="true"] { color: #fff; background: var(--green); border-color: var(--green); }
+		button:disabled { opacity: .48; }
+		:focus-visible { outline: 2px solid #b34310; outline-offset: 2px; }
+		label { display: flex; align-items: center; gap: .5rem; margin-bottom: .625rem; }
+		input[type="checkbox"] { accent-color: var(--green); }
+		#mode-hint { font-size: .875rem; min-height: 2.7em; margin-top: .5rem; }
+		#error { font-size: .875rem; color: #902f17; }
+		#error:empty { display: none; }
+		details { margin-top: 1rem; }
+		summary { font-size: .875rem; font-weight: 650; }
+		pre { font: .75rem/1.4 "IBM Plex Mono", "Courier Prime", monospace; max-height: 11rem; overflow: auto; }
+		#map { position: relative; min-height: 28rem; background: #e9e8dc; }
+		#map canvas:focus-visible { outline-offset: -3px; }
+		#map .maplibregl-ctrl-group[aria-label="Drawing tools"] {
+			border: 1px solid var(--edge);
+			border-radius: 3px;
+			box-shadow: none;
+			background: var(--paper);
+		}
+		#map .maplibregl-ctrl-group button[aria-pressed="true"] { color: #fff; background: var(--green); }
+
+		@media (max-width: 760px) {
+			main { grid-template-columns: minmax(0, 1fr); }
+			#map { order: -1; min-height: 56vh; border-bottom: 1px solid var(--edge); }
+			.controls { padding: 1rem; border-inline-end: 0; }
+			.buttons { grid-template-columns: repeat(auto-fit, minmax(7rem, 1fr)); }
+		}
+	</style>
+	<script src="../../node_modules/maplibre-gl/dist/maplibre-gl.js"></script>
+	<script type="importmap">
+		{ "imports": { "gpis-draw-lib_exp": "../../dist/index.js" } }
+	</script>
+	<script type="module" src="./main.js"></script>
+</head>
+<body>
+	<main>
+		<section class="controls" aria-label="Drawing controls">
+			<h1>GPIS Draw</h1>
+			<p id="editor-status" role="status">Waiting for the map</p>
+
+			<fieldset aria-describedby="mode-hint">
+				<legend>Tool</legend>
+				<div class="buttons">
+					<button type="button" data-mode="simple_select" aria-pressed="false" disabled>Select</button>
+					<button type="button" data-mode="direct_select" aria-pressed="false" disabled>Edit vertices</button>
+					<button type="button" data-mode="draw_point" data-map-toolbar-tool aria-pressed="false" disabled>Point</button>
+					<button type="button" data-mode="draw_line_string" data-map-toolbar-tool aria-pressed="false" disabled>Line</button>
+					<button type="button" data-mode="draw_polygon" data-map-toolbar-tool aria-pressed="false" disabled>Polygon</button>
+					<button type="button" data-mode="draw_rectangle" data-map-toolbar-tool aria-pressed="false" disabled>Rectangle</button>
+					<button type="button" data-mode="draw_hole" aria-pressed="false" disabled>Hole</button>
+					<button type="button" id="delete-selected" disabled>Delete selected</button>
+				</div>
+				<p id="mode-hint">Choose a tool to draw on the map.</p>
+			</fieldset>
+
+			<fieldset>
+				<legend>Map and data</legend>
+				<label><input type="checkbox" id="snap" disabled> Enable snapping</label>
+				<label><input type="checkbox" id="map-toolbar"> Use the MapLibre toolbar</label>
+				<div class="buttons">
+					<button type="button" id="import-example" disabled>Add example polygon</button>
+					<button type="button" id="switch-style" disabled>Switch map style</button>
+					<button type="button" id="toggle-editor" disabled>Detach editor</button>
+				</div>
+			</fieldset>
+
+			<p id="error" role="alert"></p>
+			<details>
+				<summary>Stored GeoJSON</summary>
+				<pre id="geojson" tabindex="0"></pre>
+			</details>
+		</section>
+		<div id="map" role="region" aria-label="Drawing map"></div>
+	</main>
+</body>
+</html>

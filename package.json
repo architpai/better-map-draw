@@ -1,0 +1,37 @@
+{
+  "name": "gpis-draw-lib_exp",
+  "version": "0.1.0",
+  "description": "A TypeScript drawing and geometry editing library for MapLibre GL JS.",
+  "license": "ISC",
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "files": ["dist", "docs"],
+  "scripts": {
+    "prebuild": "node -e \"require('node:fs').rmSync('dist', { recursive: true, force: true })\"",
+    "build": "tsc",
+    "demo": "npm run build && python3 -m http.server 4173 --bind 127.0.0.1",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "prepack": "npm run build"
+  },
+  "peerDependencies": {
+    "maplibre-gl": "^5.7.0"
+  },
+  "dependencies": {
+    "@types/geojson": "^7946.0.16"
+  },
+  "devDependencies": {
+    "jsdom": "28.1.0",
+    "maplibre-gl": "5.7.0",
+    "typescript": "5.9.3",
+    "vitest": "3.2.4"
+  }
+}
