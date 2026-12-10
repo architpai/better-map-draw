@@ -13,6 +13,7 @@ export type DrawModeName =
   | 'draw_polygon'
   | 'draw_hole'
   | 'draw_rectangle'
+  | 'draw_circle'
   | 'draw_line_string'
   | 'draw_point'
   | 'simple_select'
@@ -83,6 +84,8 @@ export interface SnapTargetOptions extends Record<string, unknown> {
 export interface GPISDrawOptions {
   displayControlsDefault?: boolean;
   keybindings?: boolean;
+  /** CSS pixels per side for selection and drag starts. Defaults to 5. Set to 0 for direct hits only. */
+  selectionBuffer?: number;
   snapMode?: SnapMode;
   snapTargets?: SnapTargets;
   snapEnabled?: boolean;
@@ -123,6 +126,7 @@ export interface DrawModeOptions {
   draw_polygon: Record<string, never>;
   draw_hole: { featureId: FeatureId };
   draw_rectangle: DrawRectangleModeOptions;
+  draw_circle: Record<string, never>;
   draw_line_string: Record<string, never>;
   draw_point: Record<string, never>;
   simple_select: SimpleSelectModeOptions;

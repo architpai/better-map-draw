@@ -18,6 +18,7 @@ Import `GPISDraw` as the default export from `gpis-draw-lib_exp`.
 | Option | Default | Behavior |
 | --- | --- | --- |
 | `keybindings` | `true` | Enables editor shortcuts on the map canvas. |
+| `selectionBuffer` | `5` | Sets the tolerance for selection and whole-feature drag starts in CSS pixels per side of the pointer. |
 | `singleFeatureMode` | `false` | Replaces stored features when you add a feature. Adding a collection leaves its last feature in the store. |
 | `sourcePrefix` | Unique prefix per editor | Names the editor's sources and layers. Use a different prefix for each editor on a shared map. |
 | `styles` | Built-in draw layers | Supplies the main draw layers. Pass MapLibre layer specifications without `source`. GPIS Draw sets the source and applies the editor prefix to the layer IDs. |
@@ -29,6 +30,12 @@ Import `GPISDraw` as the default export from `gpis-draw-lib_exp`.
 | `debug` | `false` | Enables GPIS Draw debug logs. |
 
 ## Features and selection
+
+GPIS Draw checks for a feature under the pointer first. On a miss, it
+searches a square centered on the pointer. A drag starts on a selected
+feature, and an exact vertex hit takes priority during editing.
+`selectionBuffer: 0` requires a direct hit. Finite negative values count as
+`0`. Non-finite values use the default.
 
 Feature IDs are strings or numbers. Adding a feature without an ID assigns
 one. Adding a feature with an existing ID replaces that feature.
@@ -68,11 +75,14 @@ read its current mode. The canvas needs focus for keyboard shortcuts.
 | `draw_line_string` | Click at least two vertices, then press Enter or right-click to finish. |
 | `draw_polygon` | Click at least three vertices, then press Enter or right-click to finish. |
 | `draw_rectangle` | Click the ends of the first edge. Click a point on the opposite edge to finish a rectangle. The result is a Polygon. Optional `angleTolerance` sets the angle tolerance in degrees. Pass `featureId` to make a rectangular hole in an existing Polygon. |
+| `draw_circle` | Click the center, then click the edge. Saves a 64-segment Polygon with `properties.shapeType` set to `circle`. The geographic distance between the clicks sets the radius. |
 | `draw_hole` | Pass the `featureId` of an existing Polygon. Use the same finish actions as `draw_polygon` to add an interior ring. |
 | `static` | Displays stored features without interactive edits. |
 
 Escape cancels a drawing draft or active whole-feature move. Dragging a whole
 feature keeps its ID, properties, and all of its rings and parts.
+
+If the circle radius reaches a pole, choose a closer edge.
 
 ## Snapping, guides, and measurements
 

@@ -75,7 +75,7 @@ export interface DrawPlugin {
 export interface DrawEngine {
     map: Map;
     options: {
-        sourcePrefix?: string;
+        selectionBuffer: number;
         singleFeatureMode?: boolean;
     };
     measurements: MeasurementOptions;

@@ -42,6 +42,7 @@ describe('GPISDrawControl', () => {
         ['Draw line', 'draw_line_string'],
         ['Draw polygon', 'draw_polygon'],
         ['Draw rectangle', 'draw_rectangle'],
+        ['Draw circle', 'draw_circle'],
       ];
       for (const [label, mode] of tools) {
         const tool = button(map, label);
@@ -53,7 +54,7 @@ describe('GPISDrawControl', () => {
       }
 
       draw.changeMode('draw_point');
-      expect(button(map, 'Draw rectangle').getAttribute('aria-pressed')).toBe('false');
+      expect(button(map, 'Draw circle').getAttribute('aria-pressed')).toBe('false');
       expect(button(map, 'Draw point').getAttribute('aria-pressed')).toBe('true');
       button(map, 'Draw point').click();
       expect(draw.getMode()).toBe('simple_select');

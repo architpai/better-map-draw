@@ -16,8 +16,8 @@ the map.
 
 ### Add the MapLibre toolbar
 
-To use the built-in Point, Line, Polygon, Rectangle, and Delete buttons, pass
-a detached editor to `GPISDrawControl`.
+Pass a detached editor to `GPISDrawControl`. The toolbar has Point, Line,
+Polygon, Rectangle, Circle, and Delete buttons.
 
 ```ts
 import type { Map } from 'maplibre-gl';
@@ -55,12 +55,22 @@ export function loadAndSelect(draw: GPISDraw, collection: FeatureCollection) {
 - To edit individual vertices, call
   `draw.changeMode('direct_select', { featureId })` on a line, polygon, or
   existing MultiPolygon. Drag a vertex handle.
+- To draw a circle, call `draw.changeMode('draw_circle')`. Click the center.
+  Move the pointer to preview the radius, then click the edge. GPIS Draw
+  saves a GeoJSON Polygon. Move it or edit its vertices as a polygon.
 - To add a hole to a Polygon, call
   `draw.changeMode('draw_hole', { featureId })`. Click at least three vertices
   strictly inside the outer ring, away from existing holes. Press Enter to
   finish.
 - To remove a hole, call `draw.removeHole(featureId, index)`. The first hole
   has index `0`. For a MultiPolygon, count holes across its parts in order.
+
+### Adjust the selection buffer
+
+Set `selectionBuffer` when you create the editor to control how close the
+pointer needs to be to select a feature or start moving it. The default is
+5 CSS pixels per side, which gives a 10 × 10 px square. For a 3 × 3 px
+square, use `new GPISDraw({ selectionBuffer: 1.5 })`.
 
 ## Save drawing and editing changes
 

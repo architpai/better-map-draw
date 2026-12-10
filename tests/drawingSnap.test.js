@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { Map as MapLibreMap } from '../__mocks__/maplibre-gl.js';
 import GPISDraw from '../src/index.js';
+import { calculateGeodesicDistance } from '../src/utils/geometry.js';
 
 const point = coordinates => ({ type: 'Point', coordinates });
 
@@ -99,5 +100,84 @@ describe('Drawing with snapping', () => {
 
         pointer(map, 'click', [12, 13]);
         expect(draw.getAll().features[0].geometry).toEqual(draft.geometry);
+    });
+
+    it('previews both snapped circle clicks and commits one polygon at the previewed radius', async () => {
+        const center = [10, 10];
+        const edge = [20, 10];
+        const { draw, map } = setup({ type: 'LineString', coordinates: [center, edge] }, 'vertices');
+        editor = draw;
+        const created = [];
+        draw.on('draw.create', ({ features }) => created.push(...features));
+        draw.changeMode('draw_circle');
+
+        pointer(map, 'mousemove', [11, 10]);
+        await nextFrame();
+        expect(rendered(map, 'editor-snap-indicator')[0].geometry.coordinates).toEqual(center);
+        pointer(map, 'click', [11, 10]);
+        expect(rendered(map, 'editor').find(feature => feature.geometry.type === 'Point').geometry.coordinates)
+            .toEqual(center);
+
+        pointer(map, 'mousemove', [21, 10]);
+        await nextFrame();
+        expect(rendered(map, 'editor-snap-indicator')[0].geometry.coordinates).toEqual(edge);
+        const draft = rendered(map, 'editor').find(feature => feature.geometry.type === 'Polygon');
+        expect(draw.getAll().features).toHaveLength(0);
+
+        const [ring] = draft.geometry.coordinates;
+        const expectedRadius = calculateGeodesicDistance(center, edge);
+        expect(ring).toHaveLength(65);
+        expect(ring[0]).toEqual(edge);
+        expect(ring.at(-1)).toEqual(edge);
+        for (const coordinate of ring) {
+            expect(calculateGeodesicDistance(center, coordinate)).toBeCloseTo(expectedRadius);
+        }
+
+        pointer(map, 'click', [21, 10]);
+        const [circle] = draw.getAll().features;
+        expect(circle.geometry).toEqual(draft.geometry);
+        expect(circle.properties.shapeType).toBe('circle');
+        expect(created).toEqual([circle]);
+        expect(draw.getSelectedIds()).toEqual([circle.id]);
+        expect(draw.getMode()).toBe('simple_select');
+    });
+
+    it('draws a narrow ring across the antimeridian at high latitude', () => {
+        const { draw, map } = setup(point([0, 0]));
+        editor = draw;
+        draw.setSnapOptions({ enabled: false }).changeMode('draw_circle');
+        const center = [179.99, 80];
+        const edge = [-179.98, 80];
+        pointer(map, 'click', center);
+        pointer(map, 'click', edge);
+
+        const [circle] = draw.getAll().features;
+        const [ring] = circle.geometry.coordinates;
+        const longitudes = ring.map(([lng]) => lng);
+        expect(Math.max(...longitudes) - Math.min(...longitudes)).toBeLessThan(0.1);
+        for (const coordinate of ring) {
+            expect(calculateGeodesicDistance(center, coordinate))
+                .toBeCloseTo(calculateGeodesicDistance(center, edge));
+        }
+    });
+
+    it.each([
+        { name: 'zero', center: [0, 0], invalidEdge: [0, 0], previewEdge: [1, 0] },
+        { name: 'pole-crossing', center: [0, 80], invalidEdge: [0, 60], previewEdge: [1, 80] }
+    ])('rejects a $name radius and discards the circle preview on Escape', ({ center, invalidEdge, previewEdge }) => {
+        const { draw, map } = setup(point([0, 0]));
+        editor = draw;
+        draw.setSnapOptions({ enabled: false }).changeMode('draw_circle');
+        pointer(map, 'click', center);
+        pointer(map, 'click', invalidEdge);
+        expect(draw.getMode()).toBe('draw_circle');
+        expect(draw.getAll().features).toHaveLength(0);
+
+        pointer(map, 'mousemove', previewEdge);
+        expect(rendered(map, 'editor').some(feature => feature.geometry.type === 'Polygon')).toBe(true);
+        map.getCanvas().dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }));
+        expect(draw.getMode()).toBe('simple_select');
+        expect(draw.getAll().features).toHaveLength(0);
+        expect(rendered(map, 'editor')).toEqual([]);
     });
 });

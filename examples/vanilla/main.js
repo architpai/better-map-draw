@@ -76,6 +76,7 @@ const modeHints = {
 	draw_line_string: 'Click at least two vertices. Press Enter to finish the line.',
 	draw_polygon: 'Click at least three vertices. Press Enter to finish the polygon.',
 	draw_rectangle: 'Click the two ends of one edge. Then click on the opposite edge.',
+	draw_circle: 'Click the center. Move to set the radius, then click the edge. Press Escape to cancel.',
 	draw_hole: 'Click at least three vertices inside the polygon. Press Enter to finish the hole.',
 };
 
@@ -89,6 +90,7 @@ const geojson = document.querySelector('#geojson');
 const addExample = document.querySelector('#import-example');
 const deleteSelected = document.querySelector('#delete-selected');
 const snap = document.querySelector('#snap');
+const selectionBuffer = document.querySelector('#selection-buffer');
 const mapToolbar = document.querySelector('#map-toolbar');
 const switchStyle = document.querySelector('#switch-style');
 const toggleEditor = document.querySelector('#toggle-editor');
@@ -165,6 +167,15 @@ deleteSelected.addEventListener('click', () => draw.trash());
 
 snap.addEventListener('change', () => draw.setSnapOptions({ enabled: snap.checked }));
 
+selectionBuffer.value = String(draw.options.selectionBuffer);
+selectionBuffer.addEventListener('input', () => {
+	const value = selectionBuffer.valueAsNumber;
+	if (Number.isFinite(value) && selectionBuffer.validity.valid) draw.options.selectionBuffer = value;
+});
+selectionBuffer.addEventListener('blur', () => {
+	selectionBuffer.value = String(draw.options.selectionBuffer);
+});
+
 mapToolbar.addEventListener('change', () => {
 	if (attached) {
 		detachEditor();
@@ -186,6 +197,7 @@ toggleEditor.addEventListener('click', () => {
 });
 
 attachEditor();
+selectionBuffer.disabled = false;
 switchStyle.disabled = false;
 toggleEditor.disabled = false;
 syncControls();

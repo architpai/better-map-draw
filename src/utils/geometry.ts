@@ -3,6 +3,9 @@
  */
 import type { Geometry, LineString, Polygon, Position } from 'geojson';
 
+const EARTH_RADIUS_METERS = 6371000;
+const CIRCLE_SEGMENTS = 64;
+
 export interface ScreenPoint {
     x: number;
     y: number;
@@ -696,9 +699,46 @@ export function calculateGeodesicDistance(point1: Position, point2: Position): n
         Math.sin(Δλ / 2) * Math.sin(Δλ / 2);
     const c = 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
 
-    // Earth's radius in meters (mean radius)
-    const R = 6371000;
-    return R * c;
+    return EARTH_RADIUS_METERS * c;
+}
+
+export function createCirclePolygon(center: Position, edge: Position): Polygon | null {
+    const radians = Math.PI / 180;
+    const centerLatitude = center[1] * radians;
+    // Keep the clicked edge in the same world copy as the center.
+    const edgeLongitude = edge[0] + 360 * Math.round((center[0] - edge[0]) / 360);
+    const rimPoint = [edgeLongitude, edge[1]];
+    const angularRadius = calculateGeodesicDistance(center, rimPoint) / EARTH_RADIUS_METERS;
+    // A pole-crossing circle cannot use this single-ring representation.
+    if (!Number.isFinite(angularRadius) || angularRadius <= 0 ||
+        angularRadius >= Math.PI / 2 - Math.abs(centerLatitude)) {
+        return null;
+    }
+
+    const edgeLatitude = edge[1] * radians;
+    const longitudeDifference = (edgeLongitude - center[0]) * radians;
+    const sinCenter = Math.sin(centerLatitude);
+    const cosCenter = Math.cos(centerLatitude);
+    const bearing = Math.atan2(
+        Math.sin(longitudeDifference) * Math.cos(edgeLatitude),
+        cosCenter * Math.sin(edgeLatitude) - sinCenter * Math.cos(edgeLatitude) * Math.cos(longitudeDifference)
+    );
+    const cosRadius = Math.cos(angularRadius);
+    const sinRadius = Math.sin(angularRadius);
+    const ring = [rimPoint];
+
+    for (let segment = 1; segment < CIRCLE_SEGMENTS; segment++) {
+        const direction = bearing - segment * 2 * Math.PI / CIRCLE_SEGMENTS;
+        const sinLatitude = sinCenter * cosRadius + cosCenter * sinRadius * Math.cos(direction);
+        const latitude = Math.asin(Math.max(-1, Math.min(1, sinLatitude)));
+        const longitudeOffset = Math.atan2(
+            Math.sin(direction) * sinRadius * cosCenter,
+            cosRadius - sinCenter * Math.sin(latitude)
+        );
+        ring.push([center[0] + longitudeOffset / radians, latitude / radians]);
+    }
+
+    return { type: 'Polygon', coordinates: [closeRing(ring)] };
 }
 
 /**

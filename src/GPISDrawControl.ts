@@ -6,6 +6,7 @@ const tools = [
     { mode: 'draw_line_string', label: 'Line' },
     { mode: 'draw_polygon', label: 'Polygon' },
     { mode: 'draw_rectangle', label: 'Rectangle' },
+    { mode: 'draw_circle', label: 'Circle' },
 ] as const;
 
 const syncEvents = ['draw.modechange', 'draw.selectionchange', 'draw.delete'] as const;

@@ -16,6 +16,7 @@ import { DrawPolygonMode } from './modes/DrawPolygonMode.js';
 import { DrawHoleMode } from './modes/DrawHoleMode.js';
 import { DrawLineStringMode } from './modes/DrawLineStringMode.js';
 import { DrawRectangleMode } from './modes/DrawRectangleMode.js';
+import { DrawCircleMode } from './modes/DrawCircleMode.js';
 import { DrawPointMode } from './modes/DrawPointMode.js';
 import { SimpleSelectMode } from './modes/SimpleSelectMode.js';
 import { DirectSelectMode } from './modes/DirectSelectMode.js';
@@ -52,6 +53,7 @@ interface ResolvedGPISDrawOptions extends GPISDrawOptions {
     [key: string]: unknown;
     displayControlsDefault: boolean;
     keybindings: boolean;
+    selectionBuffer: number;
     snapMode: SnapMode;
     snapTargets: SnapTargets;
     snapEnabled: boolean;
@@ -158,12 +160,15 @@ export default class GPISDraw {
 
         const snapOptions = options.snapOptions || {};
         const guideOptions = options.guideOptions || {};
+        const { selectionBuffer } = options;
         const snapMode = initialSnapMode(options);
         const sanitizedAxisGuideStyle = sanitizeAxisGuideStyle(guideOptions.style || options.axisGuideStyle);
         this.options = {
             ...options,
             displayControlsDefault: options.displayControlsDefault !== false,
             keybindings: options.keybindings !== false,
+            selectionBuffer: typeof selectionBuffer === 'number' && Number.isFinite(selectionBuffer)
+                ? Math.max(0, selectionBuffer) : 5,
             snapMode,
             snapTargets: snapOptions.targets || options.snapTargets || 'all',
             snapEnabled: snapMode !== 'disabled',
@@ -727,6 +732,7 @@ export default class GPISDraw {
         this.addMode('draw_hole', DrawHoleMode);
         this.addMode('draw_line_string', DrawLineStringMode);
         this.addMode('draw_rectangle', DrawRectangleMode);
+        this.addMode('draw_circle', DrawCircleMode);
         this.addMode('draw_point', DrawPointMode);
         this.addMode('simple_select', SimpleSelectMode);
         this.addMode('direct_select', DirectSelectMode);

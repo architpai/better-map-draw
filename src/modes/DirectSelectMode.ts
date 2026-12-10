@@ -4,7 +4,8 @@
  */
 
 import { BaseMode } from './BaseMode.js';
-import { FeatureDrag, renderedFeatureId } from './FeatureDrag.js';
+import { FeatureDrag } from './FeatureDrag.js';
+import { featureHits, queryDrawFeatures } from './featureHits.js';
 import { closestPointOnSegment, parseCoordPath, calculatePolygonAngles, calculateAngleDisplayPosition, calculateEdgeLengths, calculateEdgeDisplayPosition } from '../utils/geometry.js';
 import logger from '../core/logger.js';
 import type { Feature, Point, Position } from 'geojson';
@@ -328,7 +329,7 @@ export class DirectSelectMode extends BaseMode<DirectSelectState> {
             return;
         }
 
-        const features = this._featuresAt(e.point);
+        const features = queryDrawFeatures(this.draw, e.point);
         if (logger.enabled) {
             logger.debug('DirectSelectMode.onClick: feature count', features.length);
         }
@@ -419,7 +420,7 @@ export class DirectSelectMode extends BaseMode<DirectSelectState> {
             return;
         }
 
-        const features = this._featuresAt(e.point);
+        const features = queryDrawFeatures(this.draw, e.point);
 
         // Check if mousedown on a vertex
         const vertex = features.find(f =>
@@ -466,7 +467,7 @@ export class DirectSelectMode extends BaseMode<DirectSelectState> {
         }
 
         const featureId = this.state.featureId;
-        if (featureId !== null && features.some(feature => renderedFeatureId(feature) === featureId)) {
+        if (featureId !== null && featureHits(this.draw, e.point, features).some(feature => feature.id === featureId)) {
             this.featureDrag.start(featureId, e);
         }
     }
@@ -1073,7 +1074,7 @@ export class DirectSelectMode extends BaseMode<DirectSelectState> {
      */
     private _updateHoverPoint(e: DrawPointerEvent): void {
         // Do not show hover point if cursor is near an existing vertex or midpoint
-        const featuresAtPoint = this._featuresAt(e.point, { radius: 5 });
+        const featuresAtPoint = queryDrawFeatures(this.draw, e.point, 5);
         const interactivePoint = featuresAtPoint.find(f =>
             f.properties && (f.properties.meta === 'vertex' || f.properties.meta === 'midpoint')
         );
@@ -1368,26 +1369,6 @@ export class DirectSelectMode extends BaseMode<DirectSelectState> {
         });
 
         return midpoints;
-    }
-
-    /**
-     * Get features at screen point
-     * @param {Object} point - Screen point {x, y}
-     * @param {Object} [options={}] - Options
-     * @param {number} [options.radius=0] - Radius for querying
-     * @returns {Array}
-     * @private
-     */
-    private _featuresAt(point: ScreenPoint, { radius = 0 }: { radius?: number } = {}): EditMapFeature[] {
-        try {
-            const queryBox: [number, number] | [[number, number], [number, number]] = radius > 0
-                ? [[point.x - radius, point.y - radius], [point.x + radius, point.y + radius]]
-                : [point.x, point.y];
-            const layerIds = this.draw.renderer.getLayerIds();
-            return (this.map.queryRenderedFeatures(queryBox, { layers: layerIds }) || []) as EditMapFeature[];
-        } catch (err) {
-            return [];
-        }
     }
 
     /**
@@ -2175,7 +2156,7 @@ export class DirectSelectMode extends BaseMode<DirectSelectState> {
 
         // 3. Ultimate fallback: query rendered features (legacy behaviour)
         if (!closestEdge) {
-            const features = this._featuresAt(point);
+            const features = queryDrawFeatures(this.draw, point);
 
             if (logger.enabled) {
                 logger.debug('DirectSelectMode._findEdgeAtPoint: Fallback query found', features.length, 'features');

@@ -19,31 +19,53 @@ beforeEach(() => {
         disable: () => { panning = false; },
         enable: () => { panning = true; },
     };
-    draw = new GPISDraw({
-        sourcePrefix: 'movement',
-        snapOptions: { enabled: false },
-        measurementOptions: { showAngle: false, showEdgeLength: false },
-    }).addTo(map);
+    draw = attachDraw();
     updates = vi.fn();
     draw.on('draw.update', updates);
 });
 
 afterEach(() => draw.remove());
 
+function attachDraw(options = {}) {
+    return new GPISDraw({
+        sourcePrefix: 'movement',
+        snapOptions: { enabled: false },
+        measurementOptions: { showAngle: false, showEdgeLength: false },
+        ...options,
+    }).addTo(map);
+}
+
 function point(id) {
     return { type: 'Feature', id, properties: { note: 'pin' }, geometry: { type: 'Point', coordinates: [4, 5, 17] } };
 }
 
-function hit(feature) {
-    map.queryRenderedFeatures.mockReturnValue([{
+function line(id) {
+    return { type: 'Feature', id, properties: {}, geometry: { type: 'LineString', coordinates: [[0, 0], [4, 4]] } };
+}
+
+function rendered(feature, layer = 'movement-point-point-stroke-inactive') {
+    return {
         ...feature,
         properties: { ...feature.properties, id: feature.id },
-        layer: { id: 'movement-feature' },
-    }]);
+        layer: { id: layer },
+    };
+}
+
+function hit(feature) {
+    map.queryRenderedFeatures.mockReturnValue([rendered(feature)]);
+}
+
+function hitsAt(...hits) {
+    map.queryRenderedFeatures.mockImplementation((region, { layers }) => {
+        const [[left, top], [right, bottom]] = Array.isArray(region[0]) ? region : [region, region];
+        return hits.filter(({ hit: result, at: [x, y] }) =>
+            layers.includes(result.layer.id) && left <= x && x <= right && top <= y && y <= bottom
+        ).map(({ hit: result }) => result);
+    });
 }
 
 function mouse(type, x, y, lng = x, lat = y, options = {}) {
-    const listener = map.on.mock.calls.find(([name]) => name === type)[1];
+    const listener = map.on.mock.calls.findLast(([name]) => name === type)[1];
     listener({
         point: { x, y },
         lngLat: { lng, lat },
@@ -55,6 +77,99 @@ function mouse(type, x, y, lng = x, lat = y, options = {}) {
 function visible() {
     return map.getSource('movement').setData.mock.lastCall[0].features;
 }
+
+describe('selection buffer', () => {
+    it('selects a point and starts a drag from a near miss with the default buffer', () => {
+        const feature = point(0);
+        draw.add(feature);
+        hitsAt({ hit: rendered(feature), at: [45, 55] });
+
+        mouse('click', 40, 50);
+        expect(draw.getSelectedIds()).toEqual([0]);
+
+        mouse('mousedown', 40, 50, 4, 5);
+        mouse('mousemove', 42, 50, 4.2, 5);
+        expect(visible().find(item => item.id === 0).geometry.coordinates).toEqual([4, 5, 17]);
+        mouse('mousemove', 60, 80, 6, 8);
+        mouse('mouseup', 60, 80, 6, 8);
+
+        expect(draw.get(0).geometry.coordinates).toEqual([6, 8, 17]);
+        expect(updates).toHaveBeenCalledOnce();
+    });
+
+    it('selects the feature under the pointer ahead of a nearby feature', () => {
+        const nearby = point('nearby');
+        const exact = point('exact');
+        draw.add(nearby);
+        draw.add(exact);
+        hitsAt({ hit: rendered(nearby), at: [44, 50] }, { hit: rendered(exact), at: [40, 50] });
+
+        mouse('click', 40, 50);
+
+        expect(draw.getSelectedIds()).toEqual(['exact']);
+    });
+
+    it.each([
+        { configured: 1.5, effective: 1.5 },
+        { configured: 0, effective: 0 },
+        { configured: -1, effective: 0 },
+        { configured: Infinity, effective: 5 },
+    ])('uses $effective px per side when configured with $configured', ({ configured, effective }) => {
+        draw.remove();
+        draw = attachDraw({ selectionBuffer: configured });
+        const feature = point('pin');
+        draw.add(feature);
+        hitsAt({ hit: rendered(feature), at: [45, 50] });
+
+        mouse('click', 45 - effective - 0.25, 50);
+        expect(draw.getSelectedIds()).toEqual([]);
+        mouse('click', 45 - effective, 50);
+        expect(draw.getSelectedIds()).toEqual(['pin']);
+    });
+
+    it('moves the line body from a near miss in direct select', () => {
+        const feature = line('line');
+        const handle = {
+            type: 'Feature',
+            properties: { meta: 'vertex', parent: feature.id, coord_path: '0.0' },
+            geometry: { type: 'Point', coordinates: [0, 0] },
+        };
+        draw.add(feature);
+        draw.changeMode('direct_select', { featureId: feature.id });
+        hitsAt(
+            { hit: rendered(handle, 'movement-polygon-and-line-vertex-stroke-inactive'), at: [43, 50] },
+            { hit: rendered(feature, 'movement-line-active'), at: [44, 50] },
+        );
+
+        mouse('mousedown', 40, 50, 2, 2);
+        mouse('mousemove', 50, 60, 3, 3);
+        mouse('mouseup', 50, 60, 3, 3);
+
+        expect(draw.get(feature.id).geometry.coordinates).toEqual([[1, 1], [5, 5]]);
+        expect(updates).toHaveBeenCalledOnce();
+        expect(updates).toHaveBeenCalledWith(expect.objectContaining({ action: 'move' }));
+    });
+
+    it.each(['simple_select', 'direct_select'])('keeps map panning on an unselected hit in %s', mode => {
+        const feature = line('line');
+        const neighbor = point('neighbor');
+        draw.add(feature);
+        draw.add(neighbor);
+        draw.changeMode(mode, { featureIds: [feature.id] });
+        hitsAt(
+            { hit: rendered(feature, 'movement-line-active'), at: [44, 50] },
+            { hit: rendered(neighbor), at: [40, 50] },
+        );
+
+        mouse('mousedown', 40, 50, 2, 2);
+        expect(map.dragPan.isEnabled()).toBe(true);
+        mouse('mousemove', 50, 60, 3, 3);
+        mouse('mouseup', 50, 60, 3, 3);
+
+        expect(draw.get(feature.id)).toEqual(feature);
+        expect(updates).not.toHaveBeenCalled();
+    });
+});
 
 describe('whole-feature drag', () => {
     it('shows a draft point and commits one update with its ID, properties, and altitude', () => {
@@ -167,16 +282,11 @@ describe('whole-feature drag', () => {
     });
 
     it('keeps vertex dragging ahead of whole-feature dragging', () => {
-        const feature = {
-            type: 'Feature',
-            id: 'line',
-            properties: {},
-            geometry: { type: 'LineString', coordinates: [[0, 0], [4, 4]] },
-        };
+        const feature = line('line');
         draw.add(feature);
         draw.changeMode('direct_select', { featureId: feature.id });
         map.queryRenderedFeatures.mockReturnValue([
-            feature,
+            rendered(feature, 'movement-line-active'),
             { ...point('handle'), properties: { meta: 'vertex', parent: feature.id, coord_path: '0.0' } },
         ]);
 

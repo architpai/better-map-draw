@@ -16,11 +16,6 @@ interface Drag {
 
 const DRAG_TOLERANCE = 3;
 
-export function renderedFeatureId(feature: { id?: FeatureId; properties?: Record<string, unknown> }): FeatureId | null {
-    const id = feature.properties?.id ?? feature.id;
-    return typeof id === 'string' || typeof id === 'number' ? id : null;
-}
-
 function canMove(geometry: Geometry): geometry is MoveGeometry {
     return geometry.type === 'Point' || geometry.type === 'LineString' ||
         geometry.type === 'Polygon' || geometry.type === 'MultiPolygon';

@@ -1,8 +1,8 @@
 # GPIS Draw
 
 GPIS Draw adds GeoJSON drawing and editing to MapLibre GL JS. Use it to draw
-points, lines, polygons, rectangles, and holes. You can also move features and
-edit existing MultiPolygons. Your app decides how to save the GeoJSON.
+points, lines, polygons, rectangles, circles, and holes. You can also move
+features and edit existing MultiPolygons. Your app decides how to save the GeoJSON.
 
 ## Install the library
 
@@ -74,6 +74,8 @@ Open [the demo](http://127.0.0.1:4173/examples/vanilla/).
    remain visible. Choose **Attach editor** to restore your drawing.
 6. Select **Use the MapLibre toolbar** to try the package's own controls.
    Clear the checkbox to return to the app's buttons. Your drawing stays in place.
+7. Choose **Circle**. Click the center. Move the pointer to preview the radius,
+   then click the edge. Open **Stored GeoJSON** to see the circle as a Polygon.
 
 ## Build and test the package
 
