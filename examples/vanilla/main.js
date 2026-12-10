@@ -91,6 +91,8 @@ const error = document.querySelector('#error');
 const geojson = document.querySelector('#geojson');
 const addExample = document.querySelector('#import-example');
 const deleteSelected = document.querySelector('#delete-selected');
+const undo = document.querySelector('#undo');
+const redo = document.querySelector('#redo');
 const snap = document.querySelector('#snap');
 const selectionBuffer = document.querySelector('#selection-buffer');
 const mapToolbar = document.querySelector('#map-toolbar');
@@ -129,6 +131,8 @@ function syncControls() {
 	addExample.disabled = !attached || Boolean(draw.get(examplePolygon.id));
 	deleteSelected.hidden = mapToolbarActive;
 	deleteSelected.disabled = !attached || !selected;
+	undo.disabled = !attached || !draw.canUndo();
+	redo.disabled = !attached || !draw.canRedo();
 	snap.disabled = !attached;
 	toggleEditor.textContent = attached ? 'Detach editor' : 'Attach editor';
 	const status = `${attached ? 'Attached' : 'Detached'} · ${count} ${count === 1 ? 'feature' : 'features'}`;
@@ -137,7 +141,7 @@ function syncControls() {
 	geojson.textContent = JSON.stringify(collection, null, 2);
 }
 
-for (const type of ['draw.modechange', 'draw.selectionchange', 'draw.create', 'draw.update', 'draw.delete']) {
+for (const type of ['draw.modechange', 'draw.selectionchange', 'draw.create', 'draw.update', 'draw.delete', 'draw.historychange']) {
 	draw.on(type, syncControls);
 }
 
@@ -166,6 +170,8 @@ addExample.addEventListener('click', () => {
 });
 
 deleteSelected.addEventListener('click', () => draw.trash());
+undo.addEventListener('click', () => draw.undo());
+redo.addEventListener('click', () => draw.redo());
 
 snap.addEventListener('change', () => draw.setSnapOptions({ enabled: snap.checked }));
 

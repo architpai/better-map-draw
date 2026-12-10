@@ -153,6 +153,7 @@ export default class GPISDraw {
     private readonly handlers: DrawHandlers;
     private attachment: DrawAttachment | null = null;
     private enabled = true;
+    private replayingHistory = false;
     private holeMarkers: { featureId: FeatureId; selected: number } | null = null;
 
     constructor(options: GPISDrawOptions = {}) {
@@ -189,7 +190,7 @@ export default class GPISDraw {
 
         // Core systems
         this.events = new EventEmitter();
-        this.store = new FeatureStore();
+        this.store = new FeatureStore(() => this._notifyHistoryChange());
         this.selection = new SelectionManager(this); // Pass draw instance for event emission
         this.measurements = new MeasurementOptions(options.measurementOptions);
 
@@ -368,7 +369,7 @@ export default class GPISDraw {
             ? featureOrCollection.features
             : [featureOrCollection];
 
-        const ids = features.map(f => {
+        const ids = this.store.edit(() => features.map(f => {
             // Handle single feature mode
             if (this.options.singleFeatureMode && this.store.count() > 0) {
                 this.deleteAll();
@@ -376,7 +377,7 @@ export default class GPISDraw {
 
             const id = this.store.add({ ...f, properties: f.properties ?? {} });
             return id;
-        });
+        }));
 
         this._render();
 
@@ -409,7 +410,7 @@ export default class GPISDraw {
         const ids = Array.isArray(id) ? id : [id];
         const deletedFeatures: DrawFeature[] = [];
 
-        ids.forEach(featureId => {
+        this.store.edit(() => ids.forEach(featureId => {
             const feature = this.store.get(featureId);
             if (feature) {
                 deletedFeatures.push(feature);
@@ -422,7 +423,7 @@ export default class GPISDraw {
                     this.selection.clearSelectedEdge();
                 }
             }
-        });
+        }));
 
         if (deletedFeatures.length > 0) {
             this.events.fire('draw.delete', {
@@ -450,6 +451,63 @@ export default class GPISDraw {
 
         this._render();
         return this;
+    }
+
+    canUndo(): boolean {
+        return this.store.canUndo();
+    }
+
+    canRedo(): boolean {
+        return this.store.canRedo();
+    }
+
+    undo(): boolean {
+        return this._replayHistory('undo');
+    }
+
+    redo(): boolean {
+        return this._replayHistory('redo');
+    }
+
+    clearHistory(): this {
+        this.store.clearHistory();
+        return this;
+    }
+
+    private _notifyHistoryChange(): void {
+        this.events.fire('draw.historychange', { canUndo: this.canUndo(), canRedo: this.canRedo() });
+    }
+
+    private _replayHistory(action: 'undo' | 'redo'): boolean {
+        if (this.replayingHistory) return false;
+        this.replayingHistory = true;
+        try {
+            const edit = this.store.replay(action);
+            if (!edit) return false;
+
+            const selectedIds = this.getSelectedIds().filter(id => this.store.has(id));
+            this.selection.clearSelection();
+            this.selection.clearSelectedEdge();
+            this.selection.select(selectedIds);
+            if (this.attachment && !this.attachment.detaching && this.getMode() !== 'static') {
+                this.changeMode('simple_select', { featureIds: selectedIds });
+            }
+            this._render();
+
+            const before = new Map(edit.before.map(feature => [feature.id, feature]));
+            const deleted = edit.before.filter(feature => !this.store.has(feature.id));
+            const created = edit.after.filter(feature => !before.has(feature.id));
+            const updated = edit.after.filter(feature => before.has(feature.id) &&
+                JSON.stringify(before.get(feature.id)) !== JSON.stringify(feature));
+            if (deleted.length) this.events.fire('draw.delete', { features: deleted });
+            if (created.length) this.events.fire('draw.create', { features: created });
+            if (updated.length) this.events.fire('draw.update', { features: updated, action });
+            this.events.fire('draw.selectionchange', { features: this.getSelected() });
+            this._notifyHistoryChange();
+            return true;
+        } finally {
+            this.replayingHistory = false;
+        }
     }
 
     /**
@@ -589,7 +647,7 @@ export default class GPISDraw {
     splitLineAtPoint(featureId: FeatureId, lng: number, lat: number): FeatureId[] | null {
         const vertex = this._getPlugin('vertex');
         if (!vertex || typeof vertex.splitLineAtPoint !== 'function') return null;
-        return vertex.splitLineAtPoint(featureId, lng, lat);
+        return this.store.edit(() => vertex.splitLineAtPoint(featureId, lng, lat));
     }
 
     /**
@@ -681,7 +739,7 @@ export default class GPISDraw {
                 id: feature.id,  // Explicitly include id
                 geometry: preview && preview.id === feature.id ? preview.geometry : feature.geometry,
                 properties: {
-                    ...feature.properties,
+                    ...(preview && preview.id === feature.id ? preview.properties : feature.properties),
                     id: feature.id,  // ALSO store in properties for MapLibre GL compatibility
                     active: activeValue
                 }
@@ -858,6 +916,16 @@ export default class GPISDraw {
      */
     private _onKeyDown(e: KeyboardEvent): void {
         if (!this.enabled || !this.currentMode) return;
+        if ((this.currentModeName === 'simple_select' || this.currentModeName === 'direct_select') &&
+            (e.metaKey || e.ctrlKey) && !e.altKey) {
+            const key = e.key.toLowerCase();
+            if (key === 'z' || key === 'y') {
+                e.preventDefault();
+                if (key === 'y' || e.shiftKey) this.redo();
+                else this.undo();
+                return;
+            }
+        }
         return this.currentMode.onKeyDown(e);
     }
 

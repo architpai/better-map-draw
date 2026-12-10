@@ -57,9 +57,9 @@ export interface VertexControl extends DrawPlugin {
     clearActiveVertexHighlight(): void;
     setActiveMoveState(state: ActiveVertexMove | null): void;
     setActiveVertexHighlight(lng: number, lat: number): void;
-    updateVertexPosition(featureId: FeatureId, coordPath: string, lng: number, lat: number, options?: { screenPoint?: ScreenPoint }): Position | null;
-    deleteVertex(featureId: FeatureId, coordPath: string): boolean;
-    insertVertex(featureId: FeatureId, coordPath: string, lng: number, lat: number, t?: number): boolean;
+    updateVertexPosition(featureId: FeatureId, coordPath: string, lng: number, lat: number, options?: { screenPoint?: ScreenPoint; preview?: DrawFeature }): Position | null;
+    deleteVertex(featureId: FeatureId, coordPath: string, preview?: DrawFeature): boolean;
+    insertVertex(featureId: FeatureId, coordPath: string, lng: number, lat: number, t?: number, preview?: DrawFeature): boolean;
     updateFromSelection(): void;
     splitLineAtPoint(featureId: FeatureId, lng: number, lat: number): FeatureId[] | null;
 }

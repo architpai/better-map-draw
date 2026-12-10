@@ -284,11 +284,13 @@ describe('DirectSelectMode — setup and move mode', () => {
       preventDefault: () => {},
     });
 
-    expect(feature.geometry.coordinates).not.toEqual(originalCoordinates);
+    expect(feature.geometry.coordinates).toEqual(originalCoordinates);
+    expect(mode.getFeaturePreview().geometry.coordinates).not.toEqual(originalCoordinates);
 
     mode.onStop();
 
     expect(feature.geometry.coordinates).toEqual(originalCoordinates);
+    expect(mode.getFeaturePreview()).toBeNull();
     expect(draw.events.fire).not.toHaveBeenCalledWith('draw.update', expect.anything());
   });
 

@@ -77,6 +77,10 @@ square, use `new GPISDraw({ selectionBuffer: 1.5 })`.
 
 ## Save drawing and editing changes
 
+After you load saved GeoJSON with `draw.add()`, call `draw.clearHistory()`
+to start a new editing history. Call `draw.undo()` or `draw.redo()` from your
+toolbar. Subscribe to `draw.historychange` to refresh the buttons.
+
 Subscribe to `draw.create`, `draw.update`, and `draw.delete` for drawing and
 editing changes. Read `draw.getAll()` to save a feature collection. Copy the
 collection if your app needs a snapshot for later use.

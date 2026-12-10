@@ -53,6 +53,9 @@ one. Adding a feature with an existing ID replaces that feature.
 | `getSelectedPoints()` | Returns the selected vertex collection or `null`. |
 | `setFeatureProperty(id, key, value)` | Sets a property on an existing feature. |
 | `trash()` | Deletes the selected features. |
+| `undo()`, `redo()` | Restores or reapplies one completed edit. Returns `true` if it applies an edit. |
+| `canUndo()`, `canRedo()` | Reports whether the editor can undo or redo an edit. |
+| `clearHistory()` | Clears undo and redo history. The current features become the starting point for new edits. |
 | `setSingleFeatureMode(enabled)` | Sets the replacement behavior for future additions. |
 | `getSingleFeatureMode()` | Reports the current single-feature setting. |
 | `removeHole(id, index)` | Removes a hole from a Polygon or MultiPolygon. Returns `true` if it removes a hole. Hole indices start at zero and count across MultiPolygon parts in order. |
@@ -61,6 +64,12 @@ one. Adding a feature with an existing ID replaces that feature.
 
 Treat returned features as read-only. Use `structuredClone()` if your app
 needs to keep a copy or change the data outside the editor.
+
+History holds up to 50 edits, including additions, deletions, property changes,
+and completed geometry edits. A new edit clears redo history. Undo and redo
+restore the feature IDs and order, and return an attached editor to selection.
+On the map canvas in selection or vertex-edit mode, use Ctrl or Command + Z
+to undo. Add Shift to redo, or use Ctrl + Y.
 
 ## Modes
 
@@ -129,11 +138,12 @@ while the editor is detached.
 
 | Event | Payload and timing |
 | --- | --- |
-| `draw.create` | `features` created by a drawing tool or a line split. An app call to `add()` returns IDs directly. |
-| `draw.update` | Updated `features` and an `action`. Actions are `change_coordinates`, `move`, `add_hole`, and `delete_hole`. |
+| `draw.create` | `features` created by a drawing tool or a line split, or restored by undo or redo. An app call to `add()` returns IDs directly. |
+| `draw.update` | Updated `features` and an `action`. Actions include `change_coordinates`, `move`, `add_hole`, `delete_hole`, `undo`, and `redo`. |
 | `draw.delete` | `features` removed by a delete operation. A line split reports deletion of the original feature before creation of the two new features. |
 | `draw.selectionchange` | The `features` in the reported selection. |
 | `draw.modechange` | The new `mode` and `previousMode`. |
+| `draw.historychange` | `canUndo` and `canRedo` after history changes. |
 | `draw.error` | A `DrawErrorCode` when the editor rejects a hole. |
 
 For examples of using these methods together, see the [integration guide](integration.md).

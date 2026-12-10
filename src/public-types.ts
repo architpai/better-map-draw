@@ -152,7 +152,7 @@ export interface DrawFeaturesEvent {
 export interface DrawUpdateEvent {
   type: 'draw.update';
   features: GeoJSON.Feature[];
-  action: 'change_coordinates' | 'move' | 'add_hole' | 'delete_hole';
+  action: 'change_coordinates' | 'move' | 'add_hole' | 'delete_hole' | 'undo' | 'redo';
   target: Map | null;
 }
 
@@ -178,6 +178,7 @@ export interface GPISDrawEventMap {
   'draw.selectionchange': DrawFeaturesEvent;
   'draw.update': DrawUpdateEvent;
   'draw.error': DrawErrorEvent;
+  'draw.historychange': { type: 'draw.historychange'; canUndo: boolean; canRedo: boolean; target: Map | null };
 }
 
 export type GpisDrawInstance = GPISDraw;

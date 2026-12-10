@@ -34,12 +34,21 @@ interface UpdateVertexOptions {
     activeMoveState?: ActiveMoveState;
     screenPoint?: ScreenPoint;
     isDeactivation?: boolean;
+    preview?: DrawFeature;
 }
 
 type EditableGeometry = Polygon | MultiPolygon | LineString;
 
 function isEditableGeometry(geometry: DrawFeature['geometry']): geometry is EditableGeometry {
     return geometry.type === 'Polygon' || geometry.type === 'MultiPolygon' || geometry.type === 'LineString';
+}
+
+function editedGeometry(original: EditableGeometry, coordinates: EditableGeometry['coordinates']): EditableGeometry {
+    switch (original.type) {
+        case 'MultiPolygon': return { type: 'MultiPolygon', coordinates: coordinates as Position[][][] };
+        case 'Polygon': return { type: 'Polygon', coordinates: coordinates as Position[][] };
+        case 'LineString': return { type: 'LineString', coordinates: coordinates as Position[] };
+    }
 }
 
 const ACTIVE_VERTEX_TIMEOUT_MINUTES = 5;
@@ -145,7 +154,7 @@ export class VertexPlugin {
         options: UpdateVertexOptions = {},
     ): Position | null {
         try {
-            const feature = this.draw.get(featureId);
+            const feature = options.preview ?? this.draw.get(featureId);
             if (!feature || !isEditableGeometry(feature.geometry)) return null;
             const geomType = feature.geometry.type;
             const isLine = geomType === 'LineString';
@@ -221,32 +230,23 @@ export class VertexPlugin {
             }
 
             // Update vertex
-            ring[vertexIndex] = [targetLng, targetLat];
+            const position = [targetLng, targetLat, ...ring[vertexIndex].slice(2)];
+            ring[vertexIndex] = position;
 
             // Polygon rings are closed — keep first/last in sync. LineStrings are open.
             if (!isLine) {
                 const lastIdx = ring.length - 1;
                 if (vertexIndex === 0) {
-                    ring[lastIdx] = [targetLng, targetLat];
+                    ring[lastIdx] = [...position];
                 }
                 if (vertexIndex === lastIdx) {
-                    ring[0] = [targetLng, targetLat];
+                    ring[0] = [...position];
                 }
             }
 
-            // Update feature geometry directly in the store (avoid delete+add flicker)
-            const updatedFeature = {
-                type: 'Feature',
-                id: featureId,
-                properties: feature.properties || {},
-                geometry: {
-                    type: isMulti ? 'MultiPolygon' : isLine ? 'LineString' : 'Polygon',
-                    coordinates: coords
-                }
-            } as DrawFeature & { id: FeatureId };
-
-            // Directly update in store without firing events
-            this.draw.store.features.set(featureId, updatedFeature);
+            const geometry = editedGeometry(feature.geometry, coords);
+            if (options.preview) options.preview.geometry = geometry;
+            else this.draw.store.update(featureId, { geometry });
 
             // Trigger a render to update the display
             this.draw._render();
@@ -282,9 +282,9 @@ export class VertexPlugin {
      * @param {string} coordPath - Coordinate path
      * @returns {boolean} - Success
      */
-    deleteVertex(featureId: FeatureId, coordPath: string): boolean {
+    deleteVertex(featureId: FeatureId, coordPath: string, preview?: DrawFeature): boolean {
         try {
-            const feature = this.draw.get(featureId);
+            const feature = preview ?? this.draw.get(featureId);
             if (!feature || !isEditableGeometry(feature.geometry)) return false;
             const geomType = feature.geometry.type;
             const isLine = geomType === 'LineString';
@@ -300,7 +300,7 @@ export class VertexPlugin {
             const rings = isMulti ? coords[parsed.poly as number] : coords;
             const ring = (isLine ? coords : (Array.isArray(rings) ? rings[ringIndex] : undefined)) as Position[] | undefined;
 
-            if (!Array.isArray(rings) || !Array.isArray(ring)) {
+            if (!Array.isArray(rings) || !Array.isArray(ring) || !ring[vertexIndex]) {
                 return false;
             }
 
@@ -323,25 +323,13 @@ export class VertexPlugin {
                 ring[ring.length - 1] = [...first];
             }
 
-            // Update feature
-            this.draw.delete(featureId);
-            const newFeature = {
-                type: 'Feature',
-                id: featureId,
-                properties: feature.properties || {},
-                geometry: {
-                    type: isMulti ? 'MultiPolygon' : isLine ? 'LineString' : 'Polygon',
-                    coordinates: coords
-                }
-            } as DrawFeature;
-
-            const added = this.draw.add(newFeature);
-            const newId = Array.isArray(added) ? added[0] : added;
-
-            try {
-                this.draw.changeMode('direct_select', { featureId: newId || featureId });
-            } catch (err) {
-                // Ignore
+            const geometry = editedGeometry(feature.geometry, coords);
+            if (preview) {
+                preview.geometry = geometry;
+            } else {
+                this.draw.store.update(featureId, { geometry });
+                this.draw.events.fire('draw.update', { features: [this.draw.get(featureId)], action: 'change_coordinates' });
+                this.draw.changeMode('direct_select', { featureId });
             }
 
             return true;
@@ -360,9 +348,9 @@ export class VertexPlugin {
      * @param {number} [t=0.5] - Position along the segment (0 to 1), defaults to midpoint
      * @returns {boolean} Success
      */
-    insertVertex(featureId: FeatureId, coordPath: string, lng: number, lat: number, _t = 0.5): boolean {
+    insertVertex(featureId: FeatureId, coordPath: string, lng: number, lat: number, _t = 0.5, preview?: DrawFeature): boolean {
         try {
-            const feature = this.draw.get(featureId);
+            const feature = preview ?? this.draw.get(featureId);
             if (!feature || !isEditableGeometry(feature.geometry)) return false;
             const geomType = feature.geometry.type;
             const isLine = geomType === 'LineString';
@@ -392,12 +380,9 @@ export class VertexPlugin {
                 ring[ring.length - 1] = [...first];
             }
 
-            const geometry: DrawFeature['geometry'] = isMulti
-                ? { type: 'MultiPolygon', coordinates: coords as Position[][][] }
-                : isLine
-                    ? { type: 'LineString', coordinates: coords as Position[] }
-                    : { type: 'Polygon', coordinates: coords as Position[][] };
-            this.draw.store.update(featureId, { geometry });
+            const geometry = editedGeometry(feature.geometry, coords);
+            if (preview) preview.geometry = geometry;
+            else this.draw.store.update(featureId, { geometry });
 
             // Don't change mode - let the caller handle it
             // The mode might want to enter cursor-following or other special states

@@ -6,7 +6,6 @@
 import { BaseMode } from './BaseMode.js';
 import { FeatureDrag } from './FeatureDrag.js';
 import { featureHits } from './featureHits.js';
-import { calculateCentroid, movePolygon } from '../utils/geometry.js';
 import logger from '../core/logger.js';
 import type { FeatureId } from '../core/FeatureStore.js';
 import type { DrawFeature, DrawPointerEvent, ScreenPoint } from '../core/types.js';
@@ -17,12 +16,6 @@ interface SimpleSelectOptions extends Record<string, unknown> {
 
 interface SimpleSelectState extends Record<string, unknown> {
     selectedFeatureIds: FeatureId[];
-    moveOnlyMode: boolean;
-    moveOnlyFeatureId: FeatureId | null;
-    cursorFollowing: boolean;
-    cursorOffset: { lng: number; lat: number } | null;
-    dragStartPoint: ScreenPoint | null;
-    isDragging: boolean;
     lastClickTime: number | null;
     lastClickPoint: ScreenPoint | null;
 }
@@ -37,12 +30,6 @@ export class SimpleSelectMode extends BaseMode<SimpleSelectState> {
 
         this.state = {
             selectedFeatureIds: opts.featureIds || [],
-            moveOnlyMode: false,
-            moveOnlyFeatureId: null,
-            cursorFollowing: false,
-            cursorOffset: null,
-            dragStartPoint: null,
-            isDragging: false,
             // Double-tap state for move mode
             lastClickTime: null,
             lastClickPoint: null
@@ -64,7 +51,6 @@ export class SimpleSelectMode extends BaseMode<SimpleSelectState> {
 
     onStop(): void {
         this.featureDrag.cancel();
-        this._exitMoveOnlyMode();
     }
 
     getFeaturePreview(): DrawFeature | null {
@@ -108,9 +94,8 @@ export class SimpleSelectMode extends BaseMode<SimpleSelectState> {
 
         this.state.lastClickTime = now;
         this.state.lastClickPoint = { x: e.point.x, y: e.point.y };
-        this.draw.selection.select(featureId);
+        this.draw.select(featureId);
         this.state.selectedFeatureIds = [featureId];
-        this.draw.events.fire('draw.selectionchange', { features: [feature] });
 
         if (geometry.type === 'Polygon' || geometry.type === 'LineString' || geometry.type === 'MultiPolygon') {
             if (logger.enabled) {
@@ -125,28 +110,16 @@ export class SimpleSelectMode extends BaseMode<SimpleSelectState> {
 
         const [feature] = featureHits(this.draw, e.point);
         if (feature?.geometry.type === 'Polygon') {
-            this._enterMoveOnlyMode(feature.id, e.point);
+            this.draw.changeMode('direct_select', { featureId: feature.id, enterMoveMode: true, moveAnchor: e });
         }
     }
 
     onMouseMove(e: DrawPointerEvent): void {
-        if (this.featureDrag.active) {
-            if (this.featureDrag.move(e)) this.draw._render();
-            return;
-        }
-        if (!this.state.cursorFollowing) return;
-
-        // Update polygon position to follow cursor
-        this._updateCursorFollowing(e.point);
+        if (this.featureDrag.move(e)) this.draw._render();
     }
 
     onMouseDown(e: DrawPointerEvent): void {
         this.featureDrag.resetClick();
-        if (this.state.cursorFollowing) {
-            this.state.dragStartPoint = e.point;
-            return;
-        }
-
         if (!this.draw.selection.hasSelection()) return;
         for (const { id } of featureHits(this.draw, e.point)) {
             if (this.draw.selection.isSelected(id) && this.featureDrag.start(id, e)) return;
@@ -155,7 +128,6 @@ export class SimpleSelectMode extends BaseMode<SimpleSelectState> {
 
     onMouseUp(e: DrawPointerEvent): void {
         if (this.featureDrag.finish(e)) this.draw._render();
-        this.state.dragStartPoint = null;
     }
 
     onContextMenu(e: DrawPointerEvent): void {
@@ -165,22 +137,9 @@ export class SimpleSelectMode extends BaseMode<SimpleSelectState> {
             return;
         }
 
-        if (this.state.moveOnlyMode) {
-            // Exit move-only mode and enter direct select
-            const featureId = this.state.moveOnlyFeatureId;
-            this._exitMoveOnlyMode();
-
-            if (featureId) {
-                this.draw.changeMode('direct_select', { featureId });
-            }
-        } else if (this.state.selectedFeatureIds.length > 0) {
-            // Right-click on selected feature deselects
-            this.draw.selection.clearSelection();
+        if (this.draw.selection.hasSelection()) {
             this.state.selectedFeatureIds = [];
-
-            this.draw.events.fire('draw.selectionchange', {
-                features: []
-            });
+            this.draw.select([]);
         }
     }
 
@@ -200,150 +159,5 @@ export class SimpleSelectMode extends BaseMode<SimpleSelectState> {
             this.draw.delete(this.state.selectedFeatureIds);
             this.state.selectedFeatureIds = [];
         }
-
-        // Escape exits move-only mode
-        if (e.key === 'Escape' && this.state.moveOnlyMode) {
-            e.preventDefault();
-            this._exitMoveOnlyMode();
-        }
-    }
-
-    toDisplayFeatures(): DrawFeature[] {
-        // No special display features needed
-        return [];
-    }
-
-    /**
-     * Enter move-only mode
-     * @param {string} featureId - Feature to move
-     * @param {Object} point - Initial point {x, y}
-     * @private
-     */
-    _enterMoveOnlyMode(featureId: FeatureId, point: ScreenPoint): void {
-        const feature = this.draw.get(featureId);
-        if (!feature || feature.geometry.type !== 'Polygon') return;
-
-        // Set move-only property
-        this.draw.setFeatureProperty(featureId, 'moveOnly', true);
-
-        // Calculate offset from cursor to centroid
-        const centroid = calculateCentroid(feature.geometry.coordinates);
-        const cursorLngLat = this.map.unproject([point.x, point.y]);
-
-        this.state.moveOnlyMode = true;
-        this.state.moveOnlyFeatureId = featureId;
-        this.state.cursorFollowing = true;
-        this.state.cursorOffset = {
-            lng: centroid[0] - cursorLngLat.lng,
-            lat: centroid[1] - cursorLngLat.lat
-        };
-
-        // Hide vertex handles
-        this._hideVertexHandles();
-
-        // Enable panning
-        try {
-            this.map.dragPan.enable();
-        } catch (err) {
-            // Ignore
-        }
-    }
-
-    /**
-     * Exit move-only mode
-     * @private
-     */
-    _exitMoveOnlyMode(): void {
-        if (!this.state.moveOnlyMode) return;
-
-        const featureId = this.state.moveOnlyFeatureId;
-
-        if (featureId) {
-            // Clear move-only property
-            this.draw.setFeatureProperty(featureId, 'moveOnly', false);
-        }
-
-        this.state.moveOnlyMode = false;
-        this.state.moveOnlyFeatureId = null;
-        this.state.cursorFollowing = false;
-        this.state.cursorOffset = null;
-
-        // Show vertex handles
-        this._showVertexHandles();
-    }
-
-    /**
-     * Update cursor following
-     * @param {Object} point - Screen point {x, y}
-     * @private
-     */
-    _updateCursorFollowing(point: ScreenPoint): void {
-        if (!this.state.cursorFollowing || !this.state.moveOnlyFeatureId) return;
-
-        const featureId = this.state.moveOnlyFeatureId;
-        const feature = this.draw.get(featureId);
-        if (!feature || feature.geometry.type !== 'Polygon') return;
-
-        const cursorLngLat = this.map.unproject([point.x, point.y]);
-
-        // Calculate new centroid position
-        const offset = this.state.cursorOffset;
-        if (!offset) return;
-        const newCentroid = [
-            cursorLngLat.lng + offset.lng,
-            cursorLngLat.lat + offset.lat
-        ];
-
-        // Calculate current centroid
-        const currentCentroid = calculateCentroid(feature.geometry.coordinates);
-
-        // Calculate offset
-        const dx = newCentroid[0] - currentCentroid[0];
-        const dy = newCentroid[1] - currentCentroid[1];
-
-        // Move polygon
-        const newCoords = movePolygon(feature.geometry.coordinates, dx, dy);
-
-        // Update feature
-        this.draw.store.update(featureId, {
-            geometry: { type: 'Polygon', coordinates: newCoords }
-        });
-
-        this.draw._render();
-    }
-
-    /**
-     * Hide vertex handles
-     * @private
-     */
-    _hideVertexHandles(): void {
-        const layerIds = this._getVertexLayerIds();
-        layerIds.forEach(id => {
-            this.draw.renderer.setLayerVisibility(id, false);
-        });
-    }
-
-    /**
-     * Show vertex handles
-     * @private
-     */
-    _showVertexHandles(): void {
-        const layerIds = this._getVertexLayerIds();
-        layerIds.forEach(id => {
-            this.draw.renderer.setLayerVisibility(id, true);
-        });
-    }
-
-    /**
-     * Get vertex layer IDs
-     * @returns {Array<string>}
-     * @private
-     */
-    _getVertexLayerIds(): string[] {
-        const allLayerIds = this.draw.renderer.getLayerIds();
-        return allLayerIds.filter(id => {
-            const lower = id.toLowerCase();
-            return lower.includes('vertex') || lower.includes('midpoint');
-        });
     }
 }
