@@ -714,8 +714,8 @@ export default class GPISDraw {
         if (!attachment || attachment.detaching) return;
 
         const allFeatures = this.store.getAll().features;
-        const selectedIds = this.selection.getSelectedIds();
-        const preview = this.currentMode?.getFeaturePreview();
+        const selectedIds = new Set(this.selection.getSelectedIds());
+        const previews = new Map(this.currentMode?.getFeaturePreviews().map(feature => [feature.id, feature]));
 
         // Verbose rendering diagnostics are enabled with the constructor's debug option.
         if (logger.enabled) {
@@ -735,7 +735,8 @@ export default class GPISDraw {
 
         // Enrich features with active state
         const enrichedFeatures = allFeatures.map(feature => {
-            const isSelected = feature.id !== undefined && selectedIds.includes(feature.id);
+            const isSelected = feature.id !== undefined && selectedIds.has(feature.id);
+            const preview = previews.get(feature.id);
             const activeValue = isSelected ? 'true' : 'false';
             if (logger.enabled) {
                 logger.debug(`GPISDraw feature ${feature.id}: isSelected=${isSelected}, active='${activeValue}'`);
@@ -743,9 +744,9 @@ export default class GPISDraw {
             return {
                 type: feature.type,
                 id: feature.id,  // Explicitly include id
-                geometry: preview && preview.id === feature.id ? preview.geometry : feature.geometry,
+                geometry: preview?.geometry ?? feature.geometry,
                 properties: {
-                    ...(preview && preview.id === feature.id ? preview.properties : feature.properties),
+                    ...(preview?.properties ?? feature.properties),
                     id: feature.id,  // ALSO store in properties for MapLibre GL compatibility
                     active: activeValue
                 }
@@ -761,7 +762,7 @@ export default class GPISDraw {
 
         attachment.renderer.render({
             type: 'FeatureCollection',
-            features: [...enrichedFeatures, ...modeFeatures, ...this._holeMarkerFeatures(preview)]
+            features: [...enrichedFeatures, ...modeFeatures, ...this._holeMarkerFeatures(previews.get(this.holeMarkers?.featureId))]
         });
 
         // Fire render event

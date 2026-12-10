@@ -70,7 +70,7 @@ const draw = new GPISDraw({
 const drawControl = new GPISDrawControl(draw);
 
 const modeHints = {
-	simple_select: 'Select a feature, then drag it. Press Escape during a move to cancel.',
+	simple_select: 'Shift-click features or Shift-drag a box to select several. Drag any selected feature to move the group.',
 	direct_select: 'Drag a vertex to edit it or drag the feature body to move it. Press Escape during a move to cancel.',
 	resize_shape: 'Drag the circle edge handle or a rectangle corner. Press Escape to cancel a resize.',
 	draw_point: 'Click the map to place a point.',
@@ -120,9 +120,10 @@ function detachEditor() {
 function syncControls() {
 	const collection = draw.getAll();
 	const count = collection.features.length;
-	const [selected] = draw.getSelected();
+	const selection = draw.getSelected();
+	const [selected] = selection;
 	const mode = attached ? draw.getMode() : null;
-	const type = selected?.geometry.type;
+	const type = selection.length === 1 ? selected.geometry.type : null;
 	const mapToolbarActive = map.hasControl(drawControl);
 	for (const button of modeButtons) {
 		const tool = button.dataset.mode;
@@ -131,11 +132,12 @@ function syncControls() {
 		button.disabled = !attached || (holeModes.has(tool) && type !== 'Polygon') ||
 			(tool === 'direct_select' && !vertexTypes.has(type)) ||
 			(tool === 'extend_line' && type !== 'LineString') ||
-			(tool === 'resize_shape' && (!selected || !draw.canResize(selected.id)));
+			(tool === 'resize_shape' && (selection.length !== 1 || !draw.canResize(selected.id)));
 	}
 	addExample.disabled = !attached || Boolean(draw.get(examplePolygon.id));
 	deleteSelected.hidden = mapToolbarActive;
 	deleteSelected.disabled = !attached || !selected;
+	deleteSelected.textContent = selection.length > 1 ? `Delete ${selection.length} selected` : 'Delete selected';
 	undo.disabled = !attached || !draw.canUndo();
 	redo.disabled = !attached || !draw.canRedo();
 	snap.disabled = !attached;

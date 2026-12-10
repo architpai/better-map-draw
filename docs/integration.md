@@ -52,6 +52,9 @@ export function loadAndSelect(draw: GPISDraw, collection: FeatureCollection) {
 
 - To move a feature, select it and drag its body. Release the mouse to save
   the move. Press Escape during the drag to keep the original coordinates.
+- To move or delete several features, enter `simple_select`. Shift-click
+  features to add or remove them. Shift-drag a box to replace the selection.
+  Drag any selected feature to move the group. Press Delete to delete it.
 - To edit individual vertices, call
   `draw.changeMode('direct_select', { featureId })` on a line, polygon, or
   existing MultiPolygon. Drag a vertex handle.

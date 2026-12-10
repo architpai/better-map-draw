@@ -285,12 +285,12 @@ describe('DirectSelectMode — setup and move mode', () => {
     });
 
     expect(feature.geometry.coordinates).toEqual(originalCoordinates);
-    expect(mode.getFeaturePreview().geometry.coordinates).not.toEqual(originalCoordinates);
+    expect(mode.getFeaturePreviews()[0].geometry.coordinates).not.toEqual(originalCoordinates);
 
     mode.onStop();
 
     expect(feature.geometry.coordinates).toEqual(originalCoordinates);
-    expect(mode.getFeaturePreview()).toBeNull();
+    expect(mode.getFeaturePreviews()).toEqual([]);
     expect(draw.events.fire).not.toHaveBeenCalledWith('draw.update', expect.anything());
   });
 

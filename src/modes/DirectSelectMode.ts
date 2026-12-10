@@ -226,8 +226,9 @@ export class DirectSelectMode extends BaseMode<DirectSelectState> {
 
     }
 
-    getFeaturePreview(): DrawFeature | null {
-        return this.geometryDraft.preview ?? this.featureDrag.preview;
+    getFeaturePreviews(): DrawFeature[] {
+        const preview = this.geometryDraft.preview;
+        return preview ? [preview] : this.featureDrag.previews;
     }
 
     cancelInteraction(): void {

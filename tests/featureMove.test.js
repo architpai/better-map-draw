@@ -299,3 +299,82 @@ describe('whole-feature drag', () => {
         expect(updates).toHaveBeenCalledWith(expect.objectContaining({ action: 'change_coordinates' }));
     });
 });
+
+describe('group selection and movement', () => {
+    it('toggles features with Shift-click and moves the group as one edit', () => {
+        const pin = point(0);
+        const path = line('line');
+        draw.add({ type: 'FeatureCollection', features: [pin, path] });
+        draw.clearHistory();
+
+        const toggle = feature => {
+            hit(feature);
+            for (const event of ['mousedown', 'mouseup', 'click']) {
+                mouse(event, 40, 50, 4, 5, { shiftKey: true });
+            }
+        };
+        toggle(pin);
+        toggle(path);
+        expect(draw.getSelectedIds()).toEqual([0, 'line']);
+        expect(draw.getMode()).toBe('simple_select');
+        toggle(pin);
+        expect(draw.getSelectedIds()).toEqual(['line']);
+        toggle(pin);
+
+        mouse('mousedown', 40, 50, 4, 5);
+        mouse('mousemove', 60, 70, 6, 7);
+        expect(draw.getAll().features).toEqual([pin, path]);
+        expect(visible().find(item => item.id === 0).geometry.coordinates).toEqual([6, 7, 17]);
+        expect(visible().find(item => item.id === 'line').geometry.coordinates).toEqual([[2, 2], [6, 6]]);
+        mouse('mouseup', 60, 70, 6, 7);
+
+        expect(draw.get(0).geometry.coordinates).toEqual([6, 7, 17]);
+        expect(draw.get('line').geometry.coordinates).toEqual([[2, 2], [6, 6]]);
+        expect(updates).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+            action: 'move', features: [draw.get('line'), draw.get(0)]
+        }));
+        expect(draw.undo()).toBe(true);
+        expect(draw.getAll().features).toEqual([pin, path]);
+        expect(draw.canUndo()).toBe(false);
+    });
+
+    it('box-selects drawn features once per ID, then deletes them as a group', () => {
+        const pins = [point(0), point('inside'), point('outside')];
+        draw.add({ type: 'FeatureCollection', features: pins });
+        draw.clearHistory();
+        draw.select('outside');
+        const container = document.createElement('div');
+        map.getCanvasContainer = () => container;
+        hitsAt(
+            { hit: rendered(pins[0]), at: [20, 25] },
+            { hit: rendered(pins[0]), at: [20, 25] },
+            { hit: rendered(pins[1]), at: [50, 50] },
+            { hit: rendered(pins[2]), at: [100, 100] },
+            { hit: rendered(pins[2], 'host-point-layer'), at: [50, 60] },
+        );
+
+        mouse('mousedown', 60, 65, 6, 6, { shiftKey: true });
+        mouse('mousemove', 10, 10, 1, 1, { shiftKey: true });
+        expect(container.children).toHaveLength(1);
+        mouse('mouseup', 10, 10, 1, 1, { shiftKey: true });
+        expect(container.children).toHaveLength(0);
+        expect(draw.getSelectedIds()).toEqual([0, 'inside']);
+        expect(draw.canUndo()).toBe(false);
+
+        canvas.dispatchEvent(new KeyboardEvent('keydown', { key: 'Delete' }));
+        expect(draw.getAll().features).toEqual([pins[2]]);
+        expect(draw.undo()).toBe(true);
+        expect(draw.getAll().features).toEqual(pins);
+        expect(draw.canUndo()).toBe(false);
+    });
+
+    it('cleans up the selection box when the editor detaches mid-gesture', () => {
+        const container = document.createElement('div');
+        map.getCanvasContainer = () => container;
+        mouse('mousedown', 10, 10, 1, 1, { shiftKey: true });
+        mouse('mousemove', 60, 65, 6, 6, { shiftKey: true });
+        expect(container.children).toHaveLength(1);
+        draw.remove();
+        expect(container.children).toHaveLength(0);
+    });
+});

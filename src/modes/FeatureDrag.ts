@@ -1,28 +1,26 @@
 import type { BBox, Geometry, Position } from 'geojson';
-import type { DrawFeature, FeatureId, FeatureUpdates } from '../core/FeatureStore.js';
+import type { DrawFeature, DrawProperties, FeatureId } from '../core/FeatureStore.js';
 import type { DrawEngine, DrawPointerEvent, ScreenPoint } from '../core/types.js';
 import { resizableShape, translateCircle } from '../utils/resizableShape.js';
 import type { CircleShape } from '../utils/resizableShape.js';
 
-type MoveGeometry = Extract<Geometry, { type: 'Point' | 'LineString' | 'Polygon' | 'MultiPolygon' }>;
+interface DragTarget {
+    feature: DrawFeature;
+    original: Geometry;
+    circle: CircleShape | null;
+}
 
 interface Drag {
-    feature: DrawFeature;
-    original: MoveGeometry;
-    circle: CircleShape | null;
+    targets: DragTarget[];
+    ids: FeatureId[];
     anchor: DrawPointerEvent['lngLat'];
     start: ScreenPoint;
     restorePan: boolean;
     moved: boolean;
-    draft: FeatureUpdates | null;
+    drafts: { geometry: Geometry; properties?: DrawProperties }[] | null;
 }
 
 const DRAG_TOLERANCE = 3;
-
-function canMove(geometry: Geometry): geometry is MoveGeometry {
-    return geometry.type === 'Point' || geometry.type === 'LineString' ||
-        geometry.type === 'Polygon' || geometry.type === 'MultiPolygon';
-}
 
 function translateBox(box: BBox, deltaLng: number, deltaLat: number): BBox {
     return box.length === 4
@@ -30,7 +28,7 @@ function translateBox(box: BBox, deltaLng: number, deltaLat: number): BBox {
         : [box[0] + deltaLng, box[1] + deltaLat, box[2], box[3] + deltaLng, box[4] + deltaLat, box[5]];
 }
 
-function translateGeometry(geometry: MoveGeometry, deltaLng: number, deltaLat: number): MoveGeometry {
+function translateGeometry(geometry: Geometry, deltaLng: number, deltaLat: number): Geometry {
     const position = ([lng, lat, ...rest]: Position): Position => [lng + deltaLng, lat + deltaLat, ...rest];
     const line = (coordinates: Position[]): Position[] => coordinates.map(position);
     const polygon = (coordinates: Position[][]): Position[][] => coordinates.map(line);
@@ -38,9 +36,14 @@ function translateGeometry(geometry: MoveGeometry, deltaLng: number, deltaLat: n
 
     switch (geometry.type) {
         case 'Point': return { ...geometry, coordinates: position(geometry.coordinates), ...bbox };
+        case 'MultiPoint':
         case 'LineString': return { ...geometry, coordinates: line(geometry.coordinates), ...bbox };
+        case 'MultiLineString':
         case 'Polygon': return { ...geometry, coordinates: polygon(geometry.coordinates), ...bbox };
         case 'MultiPolygon': return { ...geometry, coordinates: geometry.coordinates.map(polygon), ...bbox };
+        case 'GeometryCollection': return {
+            ...geometry, geometries: geometry.geometries.map(item => translateGeometry(item, deltaLng, deltaLat)), ...bbox
+        };
     }
 }
 
@@ -58,12 +61,13 @@ export class FeatureDrag {
         return this.drag?.moved ?? false;
     }
 
-    get preview(): DrawFeature | null {
+    get previews(): DrawFeature[] {
         const drag = this.drag;
-        if (!drag?.draft || this.draw.store.get(drag.feature.id) !== drag.feature || drag.feature.geometry !== drag.original) {
-            return null;
-        }
-        return { ...drag.feature, ...drag.draft, properties: { ...drag.feature.properties, ...drag.draft.properties } };
+        const drafts = drag?.drafts;
+        if (!drag || !drafts || !this.matchesStore(drag)) return [];
+        return drag.targets.map(({ feature }, index) => ({
+            ...feature, ...drafts[index], properties: { ...feature.properties, ...drafts[index].properties }
+        }));
     }
 
     resetClick(): void {
@@ -76,27 +80,32 @@ export class FeatureDrag {
         return skip;
     }
 
-    start(featureId: FeatureId, event: DrawPointerEvent): boolean {
+    start(selection: FeatureId | FeatureId[], event: DrawPointerEvent): boolean {
         const mouse = event.originalEvent;
         if (this.drag || (mouse && (mouse.button !== 0 || mouse.shiftKey || mouse.ctrlKey || mouse.altKey || mouse.metaKey))) {
             return false;
         }
 
-        const feature = this.draw.store.get(featureId);
-        if (!feature || !canMove(feature.geometry)) return false;
-        const shape = resizableShape(feature);
+        const ids = Array.isArray(selection) ? [...new Set(selection)] : [selection];
+        if (ids.length === 0) return false;
+        const targets: DragTarget[] = [];
+        for (const id of ids) {
+            const feature = this.draw.store.get(id);
+            if (!feature) return false;
+            const shape = resizableShape(feature);
+            targets.push({ feature, original: feature.geometry, circle: shape?.kind === 'circle' ? shape : null });
+        }
 
         const restorePan = this.draw.map.dragPan.isEnabled();
         if (restorePan) this.draw.map.dragPan.disable();
         this.drag = {
-            feature,
-            original: feature.geometry,
-            circle: shape?.kind === 'circle' ? shape : null,
+            targets,
+            ids,
             anchor: { ...event.lngLat },
             start: { ...event.point },
             restorePan,
             moved: false,
-            draft: null,
+            drafts: null,
         };
         event.preventDefault();
         return true;
@@ -111,7 +120,8 @@ export class FeatureDrag {
 
         drag.moved = true;
         const snap = this.draw.snapEnabled
-            ? this.draw.querySnapTarget(event.point, this.draw.snapDistance, { excludeFeatureId: drag.feature.id })
+            ? this.draw.querySnapTarget(event.point, this.draw.snapDistance,
+                drag.ids.length === 1 ? { excludeFeatureId: drag.ids[0] } : { excludeFeatureIds: drag.ids })
             : null;
         const indicator = this.draw._getPlugin('snap');
         if (snap?.lngLat) indicator?.setIndicator(snap.lngLat, snap.type);
@@ -123,11 +133,12 @@ export class FeatureDrag {
         const deltaLng = cursor.lng + worldOffset - drag.anchor.lng;
         const deltaLat = cursor.lat - drag.anchor.lat;
         if (deltaLng || deltaLat) {
-            drag.draft = drag.original.type === 'Polygon' && drag.circle
-                ? translateCircle(drag.original, drag.circle, deltaLng, deltaLat)
-                : { geometry: translateGeometry(drag.original, deltaLng, deltaLat) };
+            const drafts = drag.targets.map(({ original, circle }) => original.type === 'Polygon' && circle
+                ? translateCircle(original, circle, deltaLng, deltaLat)
+                : { geometry: translateGeometry(original, deltaLng, deltaLat) });
+            drag.drafts = drafts.every(draft => draft !== null) ? drafts : null;
         } else {
-            drag.draft = null;
+            drag.drafts = null;
         }
         return true;
     }
@@ -137,10 +148,10 @@ export class FeatureDrag {
         if (!drag || (event.originalEvent && event.originalEvent.button !== 0)) return false;
         this.move(event);
         this.release(drag);
-        const current = this.draw.store.get(drag.feature.id);
-        if (drag.draft && current === drag.feature && current.geometry === drag.original) {
-            this.draw.store.update(current.id, drag.draft);
-            this.draw.events.fire('draw.update', { features: [current], action: 'move' });
+        const drafts = drag.drafts;
+        if (drafts && this.matchesStore(drag)) {
+            this.draw.store.edit(() => drag.targets.forEach(({ feature }, index) => this.draw.store.update(feature.id, drafts[index])));
+            this.draw.events.fire('draw.update', { features: drag.targets.map(({ feature }) => feature), action: 'move' });
         }
         return true;
     }
@@ -150,6 +161,11 @@ export class FeatureDrag {
         if (!drag) return false;
         this.release(drag);
         return true;
+    }
+
+    private matchesStore(drag: Drag): boolean {
+        return drag.targets.every(({ feature, original }) =>
+            this.draw.store.get(feature.id) === feature && feature.geometry === original);
     }
 
     private release(drag: Drag): void {

@@ -46,8 +46,9 @@ export class ResizeShapeMode extends BaseMode<{ featureId: FeatureId | null }> {
         this.draw._render();
     }
 
-    getFeaturePreview(): DrawFeature | null {
-        return this.draft.preview;
+    getFeaturePreviews(): DrawFeature[] {
+        const preview = this.draft.preview;
+        return preview ? [preview] : [];
     }
 
     onMouseDown(event: DrawPointerEvent): void {

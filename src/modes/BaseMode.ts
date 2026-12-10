@@ -42,8 +42,8 @@ export class BaseMode<State extends ModeState = ModeState> {
 
     cancelInteraction(): void {}
 
-    getFeaturePreview(): DrawFeature | null {
-        return null;
+    getFeaturePreviews(): DrawFeature[] {
+        return [];
     }
 
     /**

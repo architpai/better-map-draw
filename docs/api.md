@@ -79,7 +79,7 @@ read its current mode. The canvas needs focus for keyboard shortcuts.
 
 | Mode | Options and interactions |
 | --- | --- |
-| `simple_select` | Pass optional `featureIds` to select features. Click to select a feature. Drag a selected feature to move it. |
+| `simple_select` | Pass optional `featureIds` to select features. Shift-click toggles a feature in the selection. Shift-drag selects all drawn features that intersect the box. Drag a selected feature to move the selection together. |
 | `direct_select` | Pass `featureId` or `featureIds` to edit a line, polygon, or MultiPolygon. Drag a handle to edit a vertex. Drag the feature body to move the whole feature. |
 | `draw_point` | Click once to finish a point. |
 | `draw_line_string` | Click at least two vertices, then press Enter or right-click to finish. |

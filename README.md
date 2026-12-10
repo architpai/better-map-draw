@@ -76,6 +76,14 @@ Open [the demo](http://127.0.0.1:4173/examples/vanilla/).
    Clear the checkbox to return to the app's buttons. Your drawing stays in place.
 7. Choose **Circle**. Click the center. Move the pointer to preview the radius,
    then click the edge. Open **Stored GeoJSON** to see the circle as a Polygon.
+8. Choose **Resize shape** on the selected circle. Drag the blue edge handle
+   and check the radius. Choose **Undo** or **Redo** to replay the resize.
+9. Select a polygon. Choose **Hole (circle)** and click the center and edge
+   inside the polygon. Use **Hole (polygon)** to place each vertex of a hole.
+10. Select a line and choose **Extend line**. Click either endpoint. Add
+    vertices, then press Enter.
+11. Choose **Select** and Shift-click multiple features. You can also hold
+    Shift and drag a box. Drag any selected feature to move the group.
 
 ## Build and test the package
 
