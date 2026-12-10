@@ -12,6 +12,7 @@ export type FeatureId = string | number;
 export type DrawModeName =
   | 'draw_polygon'
   | 'draw_hole'
+  | 'draw_circle_hole'
   | 'draw_rectangle'
   | 'draw_circle'
   | 'draw_line_string'
@@ -125,6 +126,7 @@ export interface DrawRectangleModeOptions extends Record<string, unknown> {
 export interface DrawModeOptions {
   draw_polygon: Record<string, never>;
   draw_hole: { featureId: FeatureId };
+  draw_circle_hole: { featureId: FeatureId };
   draw_rectangle: DrawRectangleModeOptions;
   draw_circle: Record<string, never>;
   draw_line_string: Record<string, never>;

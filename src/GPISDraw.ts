@@ -733,6 +733,7 @@ export default class GPISDraw {
         this.addMode('draw_line_string', DrawLineStringMode);
         this.addMode('draw_rectangle', DrawRectangleMode);
         this.addMode('draw_circle', DrawCircleMode);
+        this.addMode('draw_circle_hole', DrawCircleMode);
         this.addMode('draw_point', DrawPointMode);
         this.addMode('simple_select', SimpleSelectMode);
         this.addMode('direct_select', DirectSelectMode);

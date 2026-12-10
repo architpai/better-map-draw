@@ -78,9 +78,11 @@ const modeHints = {
 	draw_rectangle: 'Click the two ends of one edge. Then click on the opposite edge.',
 	draw_circle: 'Click the center. Move to set the radius, then click the edge. Press Escape to cancel.',
 	draw_hole: 'Click at least three vertices inside the polygon. Press Enter to finish the hole.',
+	draw_circle_hole: 'Click the center inside the polygon. Click the edge to finish the hole.',
 };
 
 const vertexTypes = new Set(['LineString', 'Polygon', 'MultiPolygon']);
+const holeModes = new Set(['draw_hole', 'draw_circle_hole']);
 
 const modeButtons = [...document.querySelectorAll('button[data-mode]')];
 const editorStatus = document.querySelector('#editor-status');
@@ -121,7 +123,7 @@ function syncControls() {
 		const tool = button.dataset.mode;
 		button.setAttribute('aria-pressed', String(mode === tool));
 		button.hidden = mapToolbarActive && button.hasAttribute('data-map-toolbar-tool');
-		button.disabled = !attached || (tool === 'draw_hole' && type !== 'Polygon') ||
+		button.disabled = !attached || (holeModes.has(tool) && type !== 'Polygon') ||
 			(tool === 'direct_select' && !vertexTypes.has(type));
 	}
 	addExample.disabled = !attached || Boolean(draw.get(examplePolygon.id));
@@ -152,7 +154,7 @@ for (const button of modeButtons) {
 		error.textContent = '';
 		const mode = button.dataset.mode;
 		const [featureId] = draw.getSelectedIds();
-		if (mode === 'direct_select' || mode === 'draw_hole') draw.changeMode(mode, { featureId });
+		if (mode === 'direct_select' || holeModes.has(mode)) draw.changeMode(mode, { featureId });
 		else draw.changeMode(mode);
 		map.getCanvas().focus({ preventScroll: true });
 	});

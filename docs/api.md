@@ -77,6 +77,7 @@ read its current mode. The canvas needs focus for keyboard shortcuts.
 | `draw_rectangle` | Click the ends of the first edge. Click a point on the opposite edge to finish a rectangle. The result is a Polygon. Optional `angleTolerance` sets the angle tolerance in degrees. Pass `featureId` to make a rectangular hole in an existing Polygon. |
 | `draw_circle` | Click the center, then click the edge. Saves a 64-segment Polygon with `properties.shapeType` set to `circle`. The geographic distance between the clicks sets the radius. |
 | `draw_hole` | Pass the `featureId` of an existing Polygon. Use the same finish actions as `draw_polygon` to add an interior ring. |
+| `draw_circle_hole` | Pass the `featureId` of an existing Polygon. Click the center, then the edge. The circular interior ring must fit inside the Polygon and avoid its existing holes. |
 | `static` | Displays stored features without interactive edits. |
 
 Escape cancels a drawing draft or active whole-feature move. Dragging a whole

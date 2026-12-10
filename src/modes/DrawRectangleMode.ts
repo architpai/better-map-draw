@@ -11,7 +11,8 @@
 
 import { BaseMode } from './BaseMode.js';
 import { resolveDrawingInput, showDrawingSnap } from './drawingSnap.js';
-import { closeRing, calculatePolygonAngles, calculateAngleDisplayPosition, calculateEdgeLengths, calculateEdgeDisplayPosition, validateHoleRing } from '../utils/geometry.js';
+import { commitHole } from './commitHole.js';
+import { closeRing, calculatePolygonAngles, calculateAngleDisplayPosition, calculateEdgeLengths, calculateEdgeDisplayPosition } from '../utils/geometry.js';
 import logger from '../core/logger.js';
 import type { Feature, LineString, Point, Polygon, Position } from 'geojson';
 import type { FeatureId } from '../core/FeatureStore.js';
@@ -420,26 +421,11 @@ export class DrawRectangleMode extends BaseMode<DrawRectangleState> {
         const ring = closeRing(rectangleLngLat);
 
         if (this.state.featureId !== undefined) {
-            const target = this.draw.get(this.state.featureId);
-            if (!target || target.id === undefined || target.geometry.type !== 'Polygon') {
-                this.draw.events.fire('draw.error', { code: 'hole_target_missing' });
-                return;
+            const featureId = this.state.featureId;
+            if (commitHole(this.draw, featureId, ring)) {
+                this._clearDrawing();
+                this.draw.changeMode('direct_select', { featureId });
             }
-            const result = validateHoleRing(ring, target.geometry.coordinates);
-            if (!result.valid) {
-                this.draw.events.fire('draw.error', { code: result.reason });
-                return;
-            }
-            this.draw.store.update(target.id, {
-                geometry: {
-                    ...target.geometry,
-                    coordinates: [...target.geometry.coordinates, result.ring]
-                }
-            });
-            const updated = this.draw.get(target.id);
-            this._clearDrawing();
-            this.draw.events.fire('draw.update', { features: [updated], action: 'add_hole' });
-            this.draw.changeMode('direct_select', { featureId: target.id });
             return;
         }
 

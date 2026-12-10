@@ -293,6 +293,65 @@ describe('polygon holes', () => {
     expect(draw.getMode()).toBe('draw_hole');
     expect(errors.mock.calls[0][0].code).toBe('hole_outside_polygon');
   });
+
+  function pointer(type, lng, lat) {
+    const [, listener] = map.on.mock.calls.find(([event]) => event === type);
+    listener({ point: { x: lng, y: lat }, lngLat: { lng, lat }, preventDefault() {} });
+  }
+
+  it('previews and adds a circular hole to the existing Polygon', () => {
+    const [id] = draw.add(polygon);
+    const updates = vi.fn();
+    const creates = vi.fn();
+    draw.on('draw.update', updates);
+    draw.on('draw.create', creates);
+    draw.changeMode('draw_circle_hole', { featureId: id });
+
+    pointer('click', 5, 5);
+    pointer('mousemove', 6, 5);
+    expect(draw.get(id).geometry).toEqual(polygon.geometry);
+    pointer('click', 6, 5);
+
+    const feature = draw.get(id);
+    const [outer, hole] = feature.geometry.coordinates;
+    expect(outer).toEqual(polygon.geometry.coordinates[0]);
+    expect(hole).toHaveLength(65);
+    expect(hole[0]).toEqual(hole.at(-1));
+    expect(draw.getAll().features).toEqual([feature]);
+    expect(draw.getMode()).toBe('direct_select');
+    expect(updates).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ action: 'add_hole', features: [feature] }));
+    expect(creates).not.toHaveBeenCalled();
+  });
+
+  it('rejects a radius that crosses the outer ring or an existing hole and accepts a smaller one', () => {
+    const [id] = draw.add({
+      ...polygon,
+      geometry: { type: 'Polygon', coordinates: [polygon.geometry.coordinates[0], square(7, 4)] },
+    });
+    const errors = vi.fn();
+    draw.on('draw.error', errors);
+    draw.changeMode('draw_circle_hole', { featureId: id });
+
+    pointer('click', 5, 5);
+    pointer('click', 11, 5);
+    pointer('click', 8, 5);
+    expect(errors.mock.calls.map(([event]) => event.code)).toEqual(['hole_outside_polygon', 'hole_overlaps_hole']);
+    expect(draw.get(id).geometry.coordinates).toHaveLength(2);
+
+    pointer('click', 6, 5);
+    expect(draw.get(id).geometry.coordinates).toHaveLength(3);
+  });
+
+  it('cancels a circular hole draft and keeps the selected polygon', () => {
+    const [id] = draw.add(polygon);
+    draw.changeMode('draw_circle_hole', { featureId: id });
+    pointer('click', 5, 5);
+    pointer('contextmenu', 6, 5);
+
+    expect(draw.get(id).geometry).toEqual(polygon.geometry);
+    expect(draw.getSelectedIds()).toEqual([id]);
+    expect(draw.getMode()).toBe('direct_select');
+  });
 });
 
 describe('snap controls', () => {

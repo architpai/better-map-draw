@@ -1,7 +1,9 @@
 import type { Polygon, Position } from 'geojson';
+import type { FeatureId } from '../core/FeatureStore.js';
 import type { DrawFeature, DrawPointerEvent } from '../core/types.js';
 import { createCirclePolygon } from '../utils/geometry.js';
 import { BaseMode } from './BaseMode.js';
+import { commitHole } from './commitHole.js';
 import { resolveDrawingInput, showDrawingSnap } from './drawingSnap.js';
 
 type CircleState =
@@ -9,7 +11,15 @@ type CircleState =
     | { stage: 'edge'; center: Position; preview: Polygon | null };
 
 export class DrawCircleMode extends BaseMode<CircleState> {
-    onSetup(): CircleState {
+    private holeTarget: { featureId: FeatureId | undefined } | null = null;
+
+    onSetup(options: Record<string, unknown> = {}): CircleState {
+        const { featureId } = options;
+        if (this.draw.getMode() === 'draw_circle_hole') {
+            this.holeTarget = {
+                featureId: typeof featureId === 'string' || typeof featureId === 'number' ? featureId : undefined
+            };
+        }
         return { stage: 'center' };
     }
 
@@ -18,7 +28,7 @@ export class DrawCircleMode extends BaseMode<CircleState> {
     }
 
     onClick(event: DrawPointerEvent): void {
-        const { coordinates, snap } = resolveDrawingInput(this.draw, event);
+        const { coordinates, snap } = resolveDrawingInput(this.draw, event, this.holeTarget?.featureId);
         showDrawingSnap(this.draw, snap);
 
         if (this.state.stage === 'center') {
@@ -29,8 +39,17 @@ export class DrawCircleMode extends BaseMode<CircleState> {
 
         const geometry = createCirclePolygon(this.state.center, coordinates);
         if (!geometry) {
+            if (this.holeTarget) this.draw.events.fire('draw.error', { code: 'hole_invalid' });
             this.state.preview = null;
             this.draw._render();
+            return;
+        }
+
+        if (this.holeTarget) {
+            const { featureId } = this.holeTarget;
+            if (commitHole(this.draw, featureId, geometry.coordinates[0])) {
+                this.draw.changeMode('direct_select', { featureId });
+            }
             return;
         }
 
@@ -51,7 +70,7 @@ export class DrawCircleMode extends BaseMode<CircleState> {
     }
 
     onMouseMove(event: DrawPointerEvent): void {
-        const { coordinates, snap } = resolveDrawingInput(this.draw, event);
+        const { coordinates, snap } = resolveDrawingInput(this.draw, event, this.holeTarget?.featureId);
         showDrawingSnap(this.draw, snap);
         if (this.state.stage === 'edge') {
             this.state.preview = createCirclePolygon(this.state.center, coordinates);
@@ -61,12 +80,21 @@ export class DrawCircleMode extends BaseMode<CircleState> {
 
     onContextMenu(event: DrawPointerEvent): void {
         event.preventDefault();
-        this.draw.changeMode('simple_select');
+        this.cancelDrawing();
     }
 
     onKeyDown(event: KeyboardEvent): void {
         if (event.key === 'Escape') {
             event.preventDefault();
+            this.cancelDrawing();
+        }
+    }
+
+    private cancelDrawing(): void {
+        const featureId = this.holeTarget?.featureId;
+        if (featureId !== undefined && this.draw.get(featureId)) {
+            this.draw.changeMode('direct_select', { featureId });
+        } else {
             this.draw.changeMode('simple_select');
         }
     }
@@ -83,7 +111,7 @@ export class DrawCircleMode extends BaseMode<CircleState> {
             features.push({
                 type: 'Feature',
                 geometry: this.state.preview,
-                properties: { active: 'true', shapeType: 'circle' }
+                properties: this.holeTarget ? { holeDraft: true } : { active: 'true', shapeType: 'circle' }
             });
         }
         return features;

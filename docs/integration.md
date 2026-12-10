@@ -58,10 +58,13 @@ export function loadAndSelect(draw: GPISDraw, collection: FeatureCollection) {
 - To draw a circle, call `draw.changeMode('draw_circle')`. Click the center.
   Move the pointer to preview the radius, then click the edge. GPIS Draw
   saves a GeoJSON Polygon. Move it or edit its vertices as a polygon.
-- To add a hole to a Polygon, call
+- To draw a polygon hole, call
   `draw.changeMode('draw_hole', { featureId })`. Click at least three vertices
   strictly inside the outer ring, away from existing holes. Press Enter to
   finish.
+- To draw a circular hole, call `draw.changeMode('draw_circle_hole', { featureId })`.
+  Click the center, then click the edge. Keep the circle inside the outer ring
+  and clear of other holes.
 - To remove a hole, call `draw.removeHole(featureId, index)`. The first hole
   has index `0`. For a MultiPolygon, count holes across its parts in order.
 
