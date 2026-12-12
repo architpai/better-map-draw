@@ -28,3 +28,15 @@ it('closes polygon rings and checks exclusions and degenerate drawings', () => {
     expect(() => drawFeature('bad', { kind: 'line', points: [[0,0],[0,0]] })).toThrow(/distinct/);
     expect(() => drawFeature('bad', { kind: 'polygon', points: [[0,0],[4,4],[0,5],[4,0]] })).toThrow(/simple/);
 });
+
+it('preserves small exterior rings and holes at high longitudes in either winding', () => {
+    const x = 145, y = 65, d = 0.000001;
+    const square = [[x, y], [x + d, y], [x + d, y + d], [x, y + d]];
+    for (const points of [square, [...square].reverse()]) {
+        const { geometry } = drawFeature('square', { kind: 'polygon', points });
+        expect(signedRingArea(geometry.coordinates[0])).toBeCloseTo(d * d, 18);
+    }
+    const points = [[144, 64], [146, 64], [146, 66], [144, 66]];
+    const { geometry } = drawFeature('parcel', { kind: 'polygon', points, holes: [square] });
+    expect(signedRingArea(geometry.coordinates[1])).toBeCloseTo(-d * d, 18);
+});

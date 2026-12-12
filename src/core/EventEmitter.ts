@@ -38,7 +38,11 @@ export class EventEmitter {
 
         // Emit on map instance (MapLibre style) when available
         if (this.map && typeof this.map.fire === 'function') {
-            this.map.fire(type, event);
+            try {
+                this.map.fire(type, event);
+            } catch (err) {
+                logger.warn(`Error in MapLibre ${type} handler`, err);
+            }
         }
 
         // Also call internal listeners

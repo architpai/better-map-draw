@@ -1,4 +1,4 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
 import GPISDraw from '../src/index.js';
 
 function makeFakeMap() {
@@ -6,6 +6,8 @@ function makeFakeMap() {
   const sources = new Map();
   const handlers = new Map();
   const canvas = document.createElement('canvas');
+  const container = document.createElement('div');
+  container.append(canvas);
   const base = {
     __layers: layers,
     __sources: sources,
@@ -38,7 +40,7 @@ function makeFakeMap() {
     setPaintProperty: () => {},
     getStyle: () => ({ layers: [...layers.values()] }),
     getCanvas: () => canvas,
-    getContainer: () => ({ querySelector: () => null, classList: { add() {}, remove() {} } }),
+    getContainer: () => container,
     project: (lngLat) => ({ x: lngLat.lng ?? lngLat[0], y: lngLat.lat ?? lngLat[1] }),
     unproject: (p) => ({ lng: Array.isArray(p) ? p[0] : p.x, lat: Array.isArray(p) ? p[1] : p.y }),
     getZoom: () => 18,
@@ -206,6 +208,162 @@ describe('GPISDraw attachment and cleanup', () => {
     expect(map.__sources.size).toBe(0);
     expect(events).toEqual([null]);
     expect(draw.remove()).toBe(draw);
+  });
+});
+
+describe('GPISDraw custom modes', () => {
+  it.each(['draw_point', 'draw_trace_line'])('rejects a factory named %s', name => {
+    expect(() => new GPISDraw({ modes: { [name]: () => ({}) } })).toThrow('conflicts with a built-in mode');
+  });
+
+  it('dispatches mouse, canvas keyboard, and measurement changes to the active mode', () => {
+    const map = makeFakeMap();
+    const handlers = {
+      onMouseDown: vi.fn().mockReturnValueOnce(true),
+      onMouseMove: vi.fn(),
+      onMouseUp: vi.fn(),
+      onClick: vi.fn(),
+      onDblClick: vi.fn(),
+      onContextMenu: vi.fn(),
+      onKeyDown: vi.fn(),
+      onKeyUp: vi.fn(),
+      onCancelInteraction: vi.fn(),
+      onMeasurementOptionsChange: vi.fn(),
+    };
+    const factory = vi.fn(() => handlers);
+    const draw = new GPISDraw({
+      measurementOptions: { edgeLengthUnit: 'km' },
+      modes: { draw_app: factory },
+    }).addTo(map).changeMode('draw_app', { name: 'label' });
+    const canvas = map.getCanvas();
+    const pointer = { point: { x: 4, y: 5 }, lngLat: { lng: 4, lat: 5 }, preventDefault() {} };
+    try {
+      expect(factory).toHaveBeenCalledTimes(1);
+      const [{ map: attachedMap, options, measurements, onCleanup }] = factory.mock.calls[0];
+      expect(attachedMap).toBe(map);
+      expect(options).toEqual({ name: 'label' });
+      expect(measurements).toEqual({ showAngle: true, showEdgeLength: true, edgeLengthUnit: 'km' });
+      expect(typeof onCleanup).toBe('function');
+      expect(canvas.style.cursor).toBe('');
+      map.fire('mousedown', pointer);
+      map.fire('mousemove', pointer);
+      map.fire('mouseup', pointer);
+      map.fire('click', pointer);
+      expect(handlers.onClick).not.toHaveBeenCalled();
+
+      map.fire('mousedown', pointer);
+      map.fire('click', pointer);
+      map.fire('dblclick', pointer);
+      map.fire('contextmenu', pointer);
+      for (const name of ['onMouseDown', 'onMouseMove', 'onMouseUp', 'onClick', 'onDblClick', 'onContextMenu']) {
+        expect(handlers[name]).toHaveBeenCalledWith(pointer);
+      }
+      expect(handlers.onClick).toHaveBeenCalledTimes(1);
+
+      const keydown = new KeyboardEvent('keydown', { key: 'q', bubbles: true });
+      const keyup = new KeyboardEvent('keyup', { key: 'q', bubbles: true });
+      document.body.dispatchEvent(keydown);
+      expect(handlers.onKeyDown).not.toHaveBeenCalled();
+      canvas.dispatchEvent(keydown);
+      canvas.dispatchEvent(keyup);
+      expect(handlers.onKeyDown).toHaveBeenCalledWith(keydown);
+      expect(handlers.onKeyUp).toHaveBeenCalledWith(keyup);
+      canvas.dispatchEvent(new FocusEvent('blur'));
+      expect(handlers.onCancelInteraction).toHaveBeenCalledTimes(1);
+
+      draw.setMeasurementOptions({ showAngle: false, edgeLengthUnit: 'cm' });
+      expect(handlers.onMeasurementOptionsChange).toHaveBeenCalledWith({
+        showAngle: false, showEdgeLength: true, edgeLengthUnit: 'cm',
+      });
+      draw.changeMode('static').setMeasurementOptions({ showEdgeLength: false });
+      expect(handlers.onMeasurementOptionsChange).toHaveBeenCalledTimes(1);
+    } finally {
+      draw.remove();
+    }
+  });
+
+  it('starts each activation with fresh state and cleans up on switch and detach', () => {
+    const map = makeFakeMap();
+    const otherMap = makeFakeMap();
+    const seen = [];
+    const cleanup = vi.fn();
+    const factory = vi.fn(({ map, options, onCleanup }) => {
+      let clicks = 0;
+      onCleanup(() => {
+        map.removeSource('app-preview');
+        cleanup(options);
+      });
+      map.addSource('app-preview', {});
+      return { onClick: () => seen.push([options, ++clicks]) };
+    });
+    const draw = new GPISDraw({ modes: { preview: factory } });
+    const pointer = { point: { x: 4, y: 5 }, lngLat: { lng: 4, lat: 5 }, preventDefault() {} };
+    try {
+      draw.changeMode('preview', 'detached');
+      expect(factory).not.toHaveBeenCalled();
+      draw.addTo(map).changeMode('preview', 'first');
+      map.fire('click', pointer);
+      map.fire('click', pointer);
+      draw.changeMode('preview', 'second');
+      expect(cleanup.mock.calls).toEqual([['first']]);
+      map.fire('click', pointer);
+      draw.remove().remove();
+      expect(cleanup.mock.calls).toEqual([['first'], ['second']]);
+      expect(map.getSource('app-preview')).toBeUndefined();
+      map.fire('click', pointer);
+
+      draw.addTo(otherMap);
+      expect(draw.getMode()).toBe('simple_select');
+      draw.changeMode('preview', 'third');
+      map.fire('click', pointer);
+      otherMap.fire('click', pointer);
+      expect(seen).toEqual([['first', 1], ['first', 2], ['second', 1], ['third', 1]]);
+      otherMap.fire('remove');
+      expect(cleanup.mock.calls).toEqual([['first'], ['second'], ['third']]);
+      expect(otherMap.getSource('app-preview')).toBeUndefined();
+    } finally {
+      draw.remove();
+    }
+  });
+
+  it('unwinds failed setup and restores selection before rethrowing the factory error', () => {
+    const map = makeFakeMap();
+    const setupError = new Error('factory failed');
+    const cleaned = [];
+    const changes = [];
+    const draw = new GPISDraw({
+      modes: {
+        failing({ map, onCleanup }) {
+          onCleanup(() => {
+            map.removeSource('app-preview');
+            cleaned.push('source');
+          });
+          map.addSource('app-preview', {});
+          onCleanup(() => {
+            cleaned.push('handler');
+            throw new Error('cleanup failed');
+          });
+          throw setupError;
+        },
+      },
+    }).addTo(map).changeMode('draw_line_string');
+    draw.on('draw.modechange', ({ mode, previousMode }) => changes.push([mode, previousMode]));
+    const log = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      expect(() => draw.changeMode('failing')).toThrow(setupError);
+      expect(cleaned).toEqual(['handler', 'source']);
+      expect(log).toHaveBeenCalledTimes(1);
+      expect(map.getSource('app-preview')).toBeUndefined();
+      expect(map.getCanvas().style.cursor).toBe('');
+      expect(changes).toEqual([['simple_select', 'draw_line_string']]);
+      expect(draw.getMode()).toBe('simple_select');
+      draw.changeMode('draw_point');
+      expect(draw.getMode()).toBe('draw_point');
+      expect(cleaned).toEqual(['handler', 'source']);
+    } finally {
+      log.mockRestore();
+      draw.remove();
+    }
   });
 });
 

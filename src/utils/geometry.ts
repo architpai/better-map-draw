@@ -1,7 +1,7 @@
 /**
  * Geometry utility functions
  */
-import type { Geometry, LineString, Polygon, Position } from 'geojson';
+import type { Geometry, LineString, MultiPolygon, Polygon, Position } from 'geojson';
 
 const EARTH_RADIUS_METERS = 6371000;
 const CIRCLE_SEGMENTS = 64;
@@ -14,6 +14,11 @@ export interface ScreenPoint {
 interface ProjectionMap {
     project(position: Position): ScreenPoint;
     unproject(point: ScreenPoint): { lng: number; lat: number };
+}
+
+export interface CoordinateProjection {
+    project(position: [number, number]): ScreenPoint;
+    unproject(point: [number, number]): { lng: number; lat: number };
 }
 
 export interface CoordPath {
@@ -158,6 +163,10 @@ export function parseCoordPath(coordPath: string): CoordPath | null {
     return { ring: parts[0] ?? 0, index: parts[1] ?? 0 };
 }
 
+export function translatePosition([lng, lat, ...rest]: Position, dx: number, dy: number): Position {
+    return [lng + dx, lat + dy, ...rest];
+}
+
 /**
  * Move polygon coordinates by an offset
  * @param {Array<Array<number>>} coordinates - Polygon coordinates
@@ -169,7 +178,7 @@ export function movePolygon(coordinates: Position[][], dx: number, dy: number): 
     if (!coordinates || !coordinates[0]) return coordinates;
 
     return coordinates.map(ring =>
-        ring.map(coord => [coord[0] + dx, coord[1] + dy])
+        ring.map(coord => translatePosition(coord, dx, dy))
     );
 }
 
@@ -178,6 +187,8 @@ export function movePolygon(coordinates: Position[][], dx: number, dy: number): 
  * @param {Array<Array<number>>} ring - Ring coordinates
  * @returns {Array<Array<number>>}
  */
+export function closeRing(ring: [number, number][]): [number, number][];
+export function closeRing(ring: Position[]): Position[];
 export function closeRing(ring: Position[]): Position[] {
     if (!ring || ring.length < 3) return ring;
 
@@ -215,19 +226,21 @@ export function pointInPolygon(point: Position, ring: Position[]): boolean {
     return inside;
 }
 
-function pointOnSegment(point: Position, start: Position, end: Position): boolean {
-    const cross = (point[1] - start[1]) * (end[0] - start[0]) -
-        (point[0] - start[0]) * (end[1] - start[1]);
-    if (Math.abs(cross) > 1e-12) return false;
-    return point[0] >= Math.min(start[0], end[0]) &&
-        point[0] <= Math.max(start[0], end[0]) &&
-        point[1] >= Math.min(start[1], end[1]) &&
-        point[1] <= Math.max(start[1], end[1]);
+function pointInSegmentBounds(point: Position, start: Position, end: Position, tolerance: number): boolean {
+    return point[0] >= Math.min(start[0], end[0]) - tolerance &&
+        point[0] <= Math.max(start[0], end[0]) + tolerance &&
+        point[1] >= Math.min(start[1], end[1]) - tolerance &&
+        point[1] <= Math.max(start[1], end[1]) + tolerance;
 }
 
-function segmentsIntersect(a: Position, b: Position, c: Position, d: Position): boolean {
-    const orientation = (p: Position, q: Position, r: Position): number =>
-        (q[0] - p[0]) * (r[1] - p[1]) - (q[1] - p[1]) * (r[0] - p[0]);
+function orientation(p: Position, q: Position, r: Position): number {
+    return (q[0] - p[0]) * (r[1] - p[1]) - (q[1] - p[1]) * (r[0] - p[0]);
+}
+
+export function segmentsIntersect(
+    a: Position, b: Position, c: Position, d: Position,
+    { orientationTolerance = 1e-12, distanceTolerance = 0 } = {}
+): boolean {
     const abC = orientation(a, b, c);
     const abD = orientation(a, b, d);
     const cdA = orientation(c, d, a);
@@ -236,37 +249,44 @@ function segmentsIntersect(a: Position, b: Position, c: Position, d: Position): 
     if (((abC > 0 && abD < 0) || (abC < 0 && abD > 0)) &&
         ((cdA > 0 && cdB < 0) || (cdA < 0 && cdB > 0))) return true;
 
-    return (Math.abs(abC) <= 1e-12 && pointOnSegment(c, a, b)) ||
-        (Math.abs(abD) <= 1e-12 && pointOnSegment(d, a, b)) ||
-        (Math.abs(cdA) <= 1e-12 && pointOnSegment(a, c, d)) ||
-        (Math.abs(cdB) <= 1e-12 && pointOnSegment(b, c, d));
+    const abTolerance = distanceTolerance ? distanceTolerance * Math.hypot(b[0] - a[0], b[1] - a[1]) : orientationTolerance;
+    const cdTolerance = distanceTolerance ? distanceTolerance * Math.hypot(d[0] - c[0], d[1] - c[1]) : orientationTolerance;
+    return (Math.abs(abC) <= abTolerance && pointInSegmentBounds(c, a, b, distanceTolerance)) ||
+        (Math.abs(abD) <= abTolerance && pointInSegmentBounds(d, a, b, distanceTolerance)) ||
+        (Math.abs(cdA) <= cdTolerance && pointInSegmentBounds(a, c, d, distanceTolerance)) ||
+        (Math.abs(cdB) <= cdTolerance && pointInSegmentBounds(b, c, d, distanceTolerance));
 }
 
 function ringsIntersect(first: Position[], second: Position[]): boolean {
+    // A fixed tolerance in square degrees can exceed the area of an entire small hole.
+    const geographic = { orientationTolerance: 0 };
     for (let i = 0; i < first.length - 1; i++) {
         for (let j = 0; j < second.length - 1; j++) {
-            if (segmentsIntersect(first[i], first[i + 1], second[j], second[j + 1])) return true;
+            if (segmentsIntersect(first[i], first[i + 1], second[j], second[j + 1], geographic)) return true;
         }
     }
     return false;
 }
 
-export function ringSelfIntersects(ring: Position[]): boolean {
+export function ringSelfIntersects(ring: Position[], orientationTolerance?: number): boolean {
     const segmentCount = ring.length - 1;
+    const tolerance = { orientationTolerance };
     for (let i = 0; i < segmentCount; i++) {
         for (let j = i + 1; j < segmentCount; j++) {
             const adjacent = j === i + 1 || (i === 0 && j === segmentCount - 1);
-            if (!adjacent && segmentsIntersect(ring[i], ring[i + 1], ring[j], ring[j + 1])) return true;
+            if (!adjacent && segmentsIntersect(ring[i], ring[i + 1], ring[j], ring[j + 1], tolerance)) return true;
         }
     }
     return false;
 }
 
 export function signedRingArea(ring: Position[]): number {
-    return ring.slice(0, -1).reduce((area, point, index) => {
-        const next = ring[(index + 1) % (ring.length - 1)];
-        return area + point[0] * next[1] - next[0] * point[1];
-    }, 0) / 2;
+    // Subtract a local origin before multiplying so small areas survive at large longitudes.
+    let twiceArea = 0;
+    for (let i = 2; i < ring.length; i++) {
+        twiceArea += orientation(ring[0], ring[i - 1], ring[i]);
+    }
+    return twiceArea / 2;
 }
 
 export function rewindRing(ring: Position[], clockwise = false): Position[] {
@@ -289,6 +309,17 @@ export function listHoles(geometry: Geometry): HoleRef[] {
     return parts.flatMap((rings, part) => rings.slice(1).map((coordinates, i) => ({ part, ring: i + 1, coordinates })));
 }
 
+function ringsOverlapOrTouch(first: Position[], second: Position[]): boolean {
+    return ringsIntersect(first, second) || pointInPolygon(first[0], second) || pointInPolygon(second[0], first);
+}
+
+export function holePlacementError(ring: Position[], outer: Position[], holes: Position[][]): string | null {
+    if (ring.slice(0, -1).some(point => !pointInPolygon(point, outer))) return 'hole_outside_polygon';
+    if (ringsIntersect(ring, outer)) return 'hole_touches_boundary';
+    if (holes.some(existing => ringsOverlapOrTouch(ring, existing))) return 'hole_overlaps_hole';
+    return null;
+}
+
 /** Validate a new inner ring against an existing Polygon. */
 export function validateHoleRing(
     inputRing: Position[],
@@ -297,19 +328,55 @@ export function validateHoleRing(
     const ring = closeRing(inputRing || []);
     const outer = polygonCoordinates?.[0];
     if (!outer || ring.length < 4) return { valid: false, reason: 'hole_too_few_vertices' };
-    if (Math.abs(signedRingArea(ring)) <= 1e-12) return { valid: false, reason: 'hole_invalid' };
-    if (ringSelfIntersects(ring)) return { valid: false, reason: 'hole_self_intersects' };
-    if (ring.slice(0, -1).some((point) => !pointInPolygon(point, outer))) {
-        return { valid: false, reason: 'hole_outside_polygon' };
-    }
-    if (ringsIntersect(ring, outer)) return { valid: false, reason: 'hole_touches_boundary' };
+    const area = signedRingArea(ring);
+    if (!Number.isFinite(area) || area === 0) return { valid: false, reason: 'hole_invalid' };
+    if (ringSelfIntersects(ring, 0)) return { valid: false, reason: 'hole_self_intersects' };
+    const reason = holePlacementError(ring, outer, polygonCoordinates.slice(1));
+    return reason ? { valid: false, reason } : { valid: true, ring: rewindRing(ring, true) };
+}
 
-    for (const existing of polygonCoordinates.slice(1)) {
-        if (ringsIntersect(ring, existing) || pointInPolygon(ring[0], existing) || pointInPolygon(existing[0], ring)) {
-            return { valid: false, reason: 'hole_overlaps_hole' };
-        }
+export function isSimpleClosedRing(ring: Position[], orientationTolerance?: number): boolean {
+    if (!Array.isArray(ring) || ring.length < 4) return false;
+    for (const position of ring) {
+        if (!Array.isArray(position) || position.length < 2) return false;
+        for (const value of position) if (!Number.isFinite(value)) return false;
     }
-    return { valid: true, ring: rewindRing(ring, true) };
+
+    const first = ring[0];
+    const last = ring[ring.length - 1];
+    if (first.length !== last.length || first.some((value, index) => value !== last[index])) return false;
+
+    for (let index = 1; index < ring.length; index++) {
+        const previous = ring[index - 1];
+        const current = ring[index];
+        if (previous[0] === current[0] && previous[1] === current[1]) return false;
+    }
+    const area = signedRingArea(ring);
+    return Number.isFinite(area) && area !== 0 && !ringSelfIntersects(ring, orientationTolerance);
+}
+
+/** Check completed exterior rings in geographic coordinates, including unwrapped longitudes. */
+export function isValidDrawRing(ring: Position[]): boolean {
+    return ring.every(([, lat]) => Math.abs(lat) <= 90) && isSimpleClosedRing(ring, 0);
+}
+
+/** Copy polygons in order when their rings are valid and their outer rings are disjoint. */
+export function combinePolygons(polygons: readonly Polygon[]): MultiPolygon | null {
+    if (polygons.length < 2) return null;
+    const parts: MultiPolygon['coordinates'] = [];
+    for (const { coordinates } of polygons) {
+        if (!Array.isArray(coordinates) || coordinates.length === 0) return null;
+        const [outer, ...holes] = coordinates;
+        if (!isSimpleClosedRing(outer, 0) || parts.some(([other]) => ringsOverlapOrTouch(outer, other))) return null;
+
+        const existingHoles: Position[][] = [];
+        for (const hole of holes) {
+            if (!isSimpleClosedRing(hole, 0) || holePlacementError(hole, outer, existingHoles)) return null;
+            existingHoles.push(hole);
+        }
+        parts.push(coordinates);
+    }
+    return { type: 'MultiPolygon', coordinates: cloneCoords(parts) };
 }
 
 /**

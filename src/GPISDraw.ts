@@ -9,30 +9,48 @@ import { FeatureStore } from './core/FeatureStore.js';
 import { SelectionManager } from './core/SelectionManager.js';
 import { Renderer } from './core/Renderer.js';
 import { MeasurementOptions } from './core/MeasurementOptions.js';
+import { KeyboardInput, arrowOffsets } from './core/KeyboardInput.js';
+import { TouchInput } from './core/TouchInput.js';
 import { defaultStyles } from './styles/default.js';
-import { calculateCentroid, computeEdgeMidpoint, listHoles } from './utils/geometry.js';
+import { calculateCentroid, combinePolygons, computeEdgeMidpoint, listHoles } from './utils/geometry.js';
+import { removeHole } from './utils/geometryEdits.js';
+import { createGeometryTransform } from './utils/geometryTransform.js';
+import { parseSnapGrid, type SnapGrid } from './utils/snapGrid.js';
+import { isPolygonArea, isPolygonAreaCandidate } from './utils/polygonArea.js';
+import { applyPolygonCut } from './utils/polygonCut.js';
+import { applyPolygonMerge } from './utils/polygonMerge.js';
+import { applyPolygonSplit, isPolygonSplitLine } from './utils/polygonSplit.js';
 import logger, { setDebugEnabled } from './core/logger.js';
 import { DrawPolygonMode } from './modes/DrawPolygonMode.js';
 import { DrawHoleMode } from './modes/DrawHoleMode.js';
 import { DrawLineStringMode } from './modes/DrawLineStringMode.js';
+import { DrawFreehandLineMode } from './modes/DrawFreehandLineMode.js';
+import { DrawTraceLineMode } from './modes/DrawTraceLineMode.js';
 import { DrawRectangleMode } from './modes/DrawRectangleMode.js';
 import { DrawCircleMode } from './modes/DrawCircleMode.js';
 import { ResizeShapeMode } from './modes/ResizeShapeMode.js';
 import { DrawPointMode } from './modes/DrawPointMode.js';
 import { SimpleSelectMode } from './modes/SimpleSelectMode.js';
+import { BoxSelectMode } from './modes/BoxSelectMode.js';
+import { LassoSelectMode } from './modes/LassoSelectMode.js';
+import { MoveFeaturesMode } from './modes/MoveFeaturesMode.js';
 import { DirectSelectMode } from './modes/DirectSelectMode.js';
 import { StaticMode } from './modes/StaticMode.js';
+import { CustomMode } from './modes/CustomMode.js';
 import { SnapPlugin } from './plugins/SnapPlugin.js';
 import { VertexPlugin } from './plugins/VertexPlugin.js';
-import { resizableShape } from './utils/resizableShape.js';
-import type { Feature, FeatureCollection, Geometry, Point, Position } from 'geojson';
-import type { Map as MapLibreMap, MapMouseEvent } from 'maplibre-gl';
+import { circleCenters, resizableShape } from './utils/resizableShape.js';
+import type { Feature, FeatureCollection, Geometry, Point, Polygon, Position } from 'geojson';
+import type { Map as MapLibreMap, MapMouseEvent, MapTouchEvent } from 'maplibre-gl';
 import type { BaseMode } from './modes/BaseMode.js';
-import type { DrawPlugin, SnapControl, VertexControl } from './core/types.js';
+import type { DrawEngine, DrawPlugin, DrawPointerEvent, SnapControl, VertexControl } from './core/types.js';
 import type { DrawStyle } from './styles/default.js';
 import type { EdgeReference } from './core/SelectionManager.js';
+import type { GeometryTransform } from './utils/geometryTransform.js';
 import type {
     AxisGuideStyle,
+    CustomModeContext,
+    DrawActionState,
     DrawModeName,
     DrawModeOptions,
     GPISDrawEventMap,
@@ -47,20 +65,34 @@ import type {
     SnapTargetOptions,
     SnapTargets
 } from './public-types.js';
-import type { DrawFeature, FeatureId } from './core/FeatureStore.js';
+import type { DrawFeature, DrawProperties, FeatureId } from './core/FeatureStore.js';
 
-type ModeConstructor = new (draw: GPISDraw) => BaseMode;
+type ModeConstructor = new (draw: DrawEngine) => BaseMode;
+type CustomModeName<Options extends object> = Exclude<Extract<keyof Options, string>, DrawModeName>;
+type CustomModeArguments<Options extends object> = {
+    [Name in CustomModeName<Options>]: undefined extends Options[Name]
+        ? [modeName: Name, options?: Options[Name]]
+        : [modeName: Name, options: Options[Name]];
+}[CustomModeName<Options>];
+type PolygonFeature = DrawFeature & { geometry: Polygon };
+
+function isOrdinaryPolygon(feature: DrawFeature | null): feature is PolygonFeature {
+    return feature?.geometry?.type === 'Polygon' && feature.properties.shapeType !== 'circle' &&
+        feature.properties.shapeType !== 'rectangle';
+}
 
 interface ResolvedGPISDrawOptions extends GPISDrawOptions {
     [key: string]: unknown;
     displayControlsDefault: boolean;
     keybindings: boolean;
     selectionBuffer: number;
+    touchHitBuffer: number;
     snapMode: SnapMode;
     snapTargets: SnapTargets;
     snapEnabled: boolean;
     snapDistance: number;
     singleFeatureMode: boolean;
+    sharedVertexEditing: boolean;
     userProperties: boolean;
     styles: DrawStyle[];
     sourcePrefix: string;
@@ -74,10 +106,16 @@ interface DrawHandlers {
     mousemove: (event: MapMouseEvent) => void;
     mousedown: (event: MapMouseEvent) => void;
     mouseup: (event: MapMouseEvent) => void;
+    mouseout: (event: MapMouseEvent) => void;
     contextmenu: (event: MapMouseEvent) => void;
     dblclick: (event: MapMouseEvent) => void;
+    touchstart: (event: MapTouchEvent) => void;
+    touchmove: (event: MapTouchEvent) => void;
+    touchend: (event: MapTouchEvent) => void;
+    touchcancel: (event: MapTouchEvent) => void;
     remove: () => void;
-    cancelInteraction: () => void;
+    canvasFocus: () => void;
+    canvasBlur: () => void;
     keydown: (event: KeyboardEvent) => void;
     keyup: (event: KeyboardEvent) => void;
 }
@@ -86,6 +124,11 @@ interface DrawAttachment {
     readonly map: MapLibreMap;
     readonly canvas: HTMLCanvasElement;
     readonly renderer: Renderer;
+    readonly touch: TouchInput;
+    readonly keyboard: KeyboardInput | null;
+    placementAnchor: LngLat | null;
+    cursor: { previous: string; priority: string; applied: string } | null;
+    suppressMouseClick: boolean;
     detaching: boolean;
 }
 
@@ -98,6 +141,20 @@ const DEFAULT_AXIS_GUIDE_STYLE: AxisGuideStyle = {
 };
 
 const AXIS_GUIDE_LINE_TYPES = new Set<AxisGuideStyle['lineType']>(['solid', 'dashed', 'dotted']);
+
+function usesDrawingCursor(name: string, mode: BaseMode): boolean {
+    return !(mode instanceof CustomMode) && (name.startsWith('draw_') || name === 'extend_line' ||
+        name === 'move_features' || name === 'box_select' || name === 'lasso_select');
+}
+
+function isPlacementMode(name: string, mode: BaseMode): boolean {
+    return name !== 'draw_freehand_line' && name !== 'lasso_select' &&
+        (name !== 'draw_trace_line' || !mode.canFinish()) && usesDrawingCursor(name, mode);
+}
+
+function isBuiltInModeOptions(options: unknown): options is Record<string, unknown> {
+    return typeof options === 'object' && options !== null;
+}
 
 function normalizeSnapMode(mode: SnapMode): SnapMode {
     return mode === 'offset' || mode === 'disabled' ? mode : 'normal';
@@ -134,7 +191,7 @@ function sanitizeAxisGuideStyle(style: Partial<AxisGuideStyle> = {}): AxisGuideS
     };
 }
 
-export default class GPISDraw {
+export default class GPISDraw<CustomOptions extends object = object> {
     readonly events: EventEmitter;
     readonly store: FeatureStore;
     readonly selection: SelectionManager;
@@ -148,30 +205,45 @@ export default class GPISDraw {
     axisGuideStyle: AxisGuideStyle;
 
     readonly options: ResolvedGPISDrawOptions;
-    private readonly modes = new Map<DrawModeName, ModeConstructor>();
+    private readonly modes = new Map<string, () => BaseMode>();
     private readonly plugins = new Map<string, DrawPlugin>();
     private currentMode: BaseMode | null = null;
-    private currentModeName: DrawModeName = 'simple_select';
+    private currentModeName: DrawModeName<CustomOptions> = 'simple_select';
+    private lastActionState: DrawActionState = { canFinish: false, canCancel: false };
+    private placementClick = false;
     private readonly handlers: DrawHandlers;
     private attachment: DrawAttachment | null = null;
+    private snapReferenceFeatures: FeatureCollection<Geometry | null> | null;
+    private snapIntersections: boolean;
+    private snapGrid: SnapGrid | null;
     private enabled = true;
     private replayingHistory = false;
     private holeMarkers: { featureId: FeatureId; selected: number } | null = null;
 
-    constructor(options: GPISDrawOptions = {}) {
+    constructor(...[input]: keyof CustomOptions extends never
+        ? [options?: GPISDrawOptions<CustomOptions>]
+        : [options: GPISDrawOptions<CustomOptions>]
+    ) {
+        const { modes, ...options }: Omit<GPISDrawOptions, 'modes'> & { modes?: object } = input ?? {};
         setDebugEnabled(options.debug);
 
-        const snapOptions = options.snapOptions || {};
+        const { referenceFeatures, grid, ...snapOptions } = options.snapOptions ?? {};
+        this.snapReferenceFeatures = referenceFeatures ? structuredClone(referenceFeatures) : null;
+        this.snapIntersections = snapOptions.intersections === true;
+        this.snapGrid = parseSnapGrid(grid) ?? null;
         const guideOptions = options.guideOptions || {};
-        const { selectionBuffer } = options;
+        const { selectionBuffer, touchHitBuffer } = options;
         const snapMode = initialSnapMode(options);
         const sanitizedAxisGuideStyle = sanitizeAxisGuideStyle(guideOptions.style || options.axisGuideStyle);
         this.options = {
             ...options,
+            snapOptions: options.snapOptions && snapOptions,
             displayControlsDefault: options.displayControlsDefault !== false,
             keybindings: options.keybindings !== false,
             selectionBuffer: typeof selectionBuffer === 'number' && Number.isFinite(selectionBuffer)
                 ? Math.max(0, selectionBuffer) : 5,
+            touchHitBuffer: typeof touchHitBuffer === 'number' && Number.isFinite(touchHitBuffer)
+                ? Math.max(0, touchHitBuffer) : 16,
             snapMode,
             snapTargets: snapOptions.targets || options.snapTargets || 'all',
             snapEnabled: snapMode !== 'disabled',
@@ -179,6 +251,7 @@ export default class GPISDraw {
                 ? Math.max(1, snapOptions.distance)
                 : (typeof options.snapDistance === 'number' && Number.isFinite(options.snapDistance) ? Math.max(1, options.snapDistance) : 12),
             singleFeatureMode: options.singleFeatureMode || false,
+            sharedVertexEditing: options.sharedVertexEditing === true,
             userProperties: options.userProperties !== false,
             styles: options.styles || defaultStyles as DrawStyle[],
             sourcePrefix: options.sourcePrefix || `gpis-draw-${++nextSourceId}`,
@@ -202,10 +275,28 @@ export default class GPISDraw {
             mousemove: this._onMouseMove.bind(this),
             mousedown: this._onMouseDown.bind(this),
             mouseup: this._onMouseUp.bind(this),
+            mouseout: event => {
+                if (!this.attachment?.touch.isTouchMouseEvent(event?.originalEvent)) this._cancelInteraction();
+            },
             contextmenu: this._onContextMenu.bind(this),
             dblclick: this._onDblClick.bind(this),
+            touchstart: this._onTouchStart.bind(this),
+            touchmove: event => this.attachment?.touch.move(event),
+            touchend: event => {
+                const attachment = this.attachment;
+                const mode = this.currentMode;
+                const tap = attachment?.touch.end(event);
+                if (!attachment || !tap || this.currentMode !== mode) return;
+                this._activate(tap);
+                if (mode?.getPendingPlacement()) attachment.touch.markPlacementTap();
+            },
+            touchcancel: event => { this.attachment?.touch.end(event); },
             remove: () => { this.remove(); },
-            cancelInteraction: this._cancelInteraction.bind(this),
+            canvasFocus: this._syncKeyboardTarget.bind(this),
+            canvasBlur: () => {
+                this.attachment?.keyboard?.blur();
+                this._cancelInteraction();
+            },
             keydown: this._onKeyDown.bind(this),
             keyup: this._onKeyUp.bind(this)
         };
@@ -224,6 +315,7 @@ export default class GPISDraw {
         this.axisGuideStyle = this.options.axisGuideStyle;
 
         this._registerDefaultModes();
+        this._registerCustomModes(modes);
         this._setupEdgeSelectionEvents();
     }
 
@@ -261,8 +353,16 @@ export default class GPISDraw {
             return this;
         }
 
-        const renderer = new Renderer(map, this.options.styles, this.options.sourcePrefix, this);
-        this.attachment = { map, canvas: map.getCanvas(), renderer, detaching: false };
+        const renderer = new Renderer(map, this.options.styles, this.options.sourcePrefix, this, () => {
+            if (this.currentMode instanceof DrawTraceLineMode) this.currentMode.validateInteraction();
+        });
+        const canvas = map.getCanvas();
+        const touch = new TouchInput(map, canvas.ownerDocument, () => this._cancelInteraction());
+        const keyboard = this.options.keybindings ? new KeyboardInput(map.getContainer(), canvas) : null;
+        this.attachment = {
+            map, canvas, renderer, touch, keyboard, placementAnchor: null, cursor: null,
+            suppressMouseClick: false, detaching: false
+        };
         this.events.setMap(map);
         try {
             this._attachEventListeners();
@@ -296,6 +396,7 @@ export default class GPISDraw {
             this._detachEventListeners();
             mode?.onStop();
         } finally {
+            this._setDrawingCursor(attachment, false);
             for (const plugin of this.plugins.values()) {
                 try {
                     plugin.destroy?.();
@@ -306,6 +407,7 @@ export default class GPISDraw {
             this.plugins.clear();
             this.attachment = null;
             attachment.renderer.destroy();
+            this._notifyActionChange();
         }
         return this;
     }
@@ -315,30 +417,57 @@ export default class GPISDraw {
      * @param {string} modeName - Mode name
      * @param {Object} options - Mode options
      */
-    changeMode<M extends DrawModeName>(modeName: M, options: DrawModeOptions[M] = {} as DrawModeOptions[M]): this {
-        if (!this.attachment || this.attachment.detaching) return this;
+    changeMode<M extends DrawModeName>(
+        ...[modeName, options]: [modeName: M, options?: DrawModeOptions[M]] | CustomModeArguments<CustomOptions>
+    ): this {
+        const attachment = this.attachment;
+        if (!attachment || attachment.detaching) return this;
+        if (modeName === 'move_features' && this.getSelected().length === 0) return this;
 
-        const ModeClass = this.modes.get(modeName);
-        if (!ModeClass) {
+        const createMode = this.modes.get(modeName);
+        if (!createMode) {
             logger.error(`Mode "${modeName}" not found`);
             return this;
         }
 
+        const previousMode = this.currentModeName;
+        const previous = this.currentMode;
+        attachment.touch.cancelInteraction();
+
         // Clear edge selection when switching away from DirectSelect mode
-        if (this.currentModeName === 'direct_select' && modeName !== 'direct_select') {
+        if (previousMode === 'direct_select' && modeName !== 'direct_select') {
             this.selection.clearSelectedEdge();
         }
+        if (this.attachment !== attachment || this.currentMode !== previous) return this;
 
-        // Stop current mode
-        if (this.currentMode) {
-            this.currentMode.onStop();
-        }
+        this.currentMode = null;
+        previous?.onStop();
+        if (this.attachment !== attachment || this.currentMode) return this;
         this.clearSnapIndicator();
+        attachment.keyboard?.announce('');
+        attachment.renderer.setPointOverlay('cursor-preview', null);
 
-        const previousMode = this.currentModeName;
+        const mode = createMode();
         this.currentModeName = modeName;
-        this.currentMode = new ModeClass(this);
-        this.currentMode.state = this.currentMode.onSetup(options);
+        this.currentMode = mode;
+        this.placementClick = false;
+        this._setDrawingCursor(attachment, usesDrawingCursor(modeName, mode) ? this.options.drawingCursor ?? 'crosshair' : false);
+        try {
+            mode.state = mode instanceof CustomMode
+                ? mode.onSetup(options)
+                : mode.onSetup(isBuiltInModeOptions(options) ? options : undefined);
+        } catch (error) {
+            if (mode instanceof CustomMode && this.currentMode === mode) {
+                this.currentModeName = previousMode;
+                try {
+                    this.changeMode('simple_select');
+                } catch (recoveryError) {
+                    logger.error('Could not restore selection after custom mode setup failed', recoveryError);
+                }
+            }
+            throw error;
+        }
+        if (this.currentMode !== mode) return this;
 
         // Fire mode change event
         this.events.fire('draw.modechange', {
@@ -348,16 +477,73 @@ export default class GPISDraw {
 
         // Trigger re-render
         this._render();
+        this._notifyActionChange();
 
         return this;
+    }
+
+    private _setDrawingCursor(attachment: DrawAttachment, cursor: string | false): void {
+        const { style } = attachment.canvas;
+        const current = attachment.cursor;
+        if (current && style.cursor === current.applied && style.getPropertyPriority('cursor') === '') {
+            style.setProperty('cursor', current.previous, current.priority);
+        }
+        attachment.cursor = null;
+        if (cursor) {
+            const previous = style.cursor;
+            const priority = style.getPropertyPriority('cursor');
+            style.setProperty('cursor', cursor);
+            attachment.cursor = { previous, priority, applied: style.cursor };
+        }
     }
 
     /**
      * Get current mode name
      * @returns {string}
      */
-    getMode(): DrawModeName {
+    getMode(): DrawModeName<CustomOptions> {
         return this.currentModeName;
+    }
+
+    getActionState(): DrawActionState {
+        const mode = this.enabled ? this.currentMode : null;
+        const placement = mode?.getPendingPlacement()?.step;
+        const traceDirection = mode instanceof DrawTraceLineMode ? mode.getTraceDirection() : undefined;
+        return {
+            canFinish: mode?.canFinish() ?? false,
+            canCancel: mode?.canCancel() ?? false,
+            ...(placement ? { placement } : {}),
+            ...(traceDirection ? { traceDirection } : {})
+        };
+    }
+
+    finish(): boolean {
+        const finished = this.enabled && (this.currentMode?.finish() ?? false);
+        this._notifyActionChange();
+        return finished;
+    }
+
+    cancel(): boolean {
+        const canceled = this.enabled && (this.attachment?.touch.cancelInteraction() || (this.currentMode?.cancel() ?? false));
+        this._notifyActionChange();
+        return canceled;
+    }
+
+    reverseTrace(): boolean {
+        const mode = this.currentMode;
+        const reversed = this.enabled && mode instanceof DrawTraceLineMode && mode.reverseTrace();
+        this._notifyActionChange();
+        return reversed;
+    }
+
+    private _notifyActionChange(): void {
+        this._syncKeyboardTarget();
+        const state = this.getActionState();
+        const previous = this.lastActionState;
+        if (state.canFinish === previous.canFinish && state.canCancel === previous.canCancel &&
+            state.placement === previous.placement && state.traceDirection === previous.traceDirection) return;
+        this.lastActionState = state;
+        this.events.fire('draw.actionchange', { ...state });
     }
 
     /**
@@ -366,23 +552,31 @@ export default class GPISDraw {
      * @returns {Array<string>} - Array of added feature IDs
      */
     add(feature: Feature<Geometry> | FeatureCollection<Geometry>): FeatureId[] {
-        const featureOrCollection = feature;
-        const features = featureOrCollection.type === 'FeatureCollection'
-            ? featureOrCollection.features
-            : [featureOrCollection];
+        const { ids } = this.store.edit(() => {
+            const features = feature.type === 'FeatureCollection' ? feature.features : [feature];
+            if (features.length > 1) this.store.reserveIds(features);
+            const deletions: DrawFeature[][] = [];
+            const ids = features.map(f => {
+                if (this.options.singleFeatureMode && this.store.count() > 0) {
+                    deletions.push(this.store.getAll().features);
+                    this.store.deleteAll();
+                }
 
-        const ids = this.store.edit(() => features.map(f => {
-            // Handle single feature mode
-            if (this.options.singleFeatureMode && this.store.count() > 0) {
-                this.deleteAll();
+                let properties: DrawProperties = f.properties ?? {};
+                if (f.geometry?.type === 'Polygon' && properties.shapeType === 'circle' && 'circleCenter' in properties) {
+                    properties = { ...properties };
+                    delete properties.circleCenter;
+                }
+                return this.store.add({ ...f, properties });
+            });
+            return { ids, deletions };
+        }, ({ deletions }) => {
+            if (deletions.length) {
+                this.selection.clearSelection();
+                for (const deleted of deletions) this._notifyDeletedFeatures(deleted);
             }
-
-            const id = this.store.add({ ...f, properties: f.properties ?? {} });
-            return id;
-        }));
-
-        this._render();
-
+            this._render();
+        });
         return ids;
     }
 
@@ -414,30 +608,17 @@ export default class GPISDraw {
      */
     delete(id: FeatureId | FeatureId[]): this {
         const ids = Array.isArray(id) ? id : [id];
-        const deletedFeatures: DrawFeature[] = [];
-
-        this.store.edit(() => ids.forEach(featureId => {
-            const feature = this.store.get(featureId);
-            if (feature) {
-                deletedFeatures.push(feature);
-                this.store.delete(featureId);
-                this.selection.deselect(featureId);
-
-                // Clear edge selection if the deleted feature was the selected edge's feature
-                const selectedEdge = this.selection.getSelectedEdge();
-                if (selectedEdge && selectedEdge.featureId === featureId) {
-                    this.selection.clearSelectedEdge();
-                }
+        this.store.edit(() => {
+            const deletedFeatures: DrawFeature[] = [];
+            for (const featureId of ids) {
+                const feature = this.store.get(featureId);
+                if (feature && this.store.delete(featureId)) deletedFeatures.push(feature);
             }
-        }));
-
-        if (deletedFeatures.length > 0) {
-            this.events.fire('draw.delete', {
-                features: deletedFeatures
-            });
-        }
-
-        this._render();
+            return deletedFeatures;
+        }, deletedFeatures => {
+            this._notifyDeletedFeatures(deletedFeatures);
+            this._render();
+        });
         return this;
     }
 
@@ -445,18 +626,22 @@ export default class GPISDraw {
      * Delete all features
      */
     deleteAll(): this {
-        const allFeatures = this.store.getAll().features;
-        this.store.deleteAll();
-        this.selection.clearSelection();
-
-        if (allFeatures.length > 0) {
-            this.events.fire('draw.delete', {
-                features: allFeatures
-            });
-        }
-
-        this._render();
+        this.store.edit(() => {
+            const features = this.store.getAll().features;
+            this.store.deleteAll();
+            return features;
+        }, features => {
+            this.selection.clearSelection();
+            this._notifyDeletedFeatures(features);
+            this._render();
+        });
         return this;
+    }
+
+    private _notifyDeletedFeatures(features: DrawFeature[]): void {
+        if (!features.length) return;
+        this.selection.deselect(features.map(({ id }) => id));
+        this.events.fire('draw.delete', { features });
     }
 
     canUndo(): boolean {
@@ -481,6 +666,7 @@ export default class GPISDraw {
     }
 
     private _notifyHistoryChange(): void {
+        if (this.snapIntersections || this.snapGrid) this._getPlugin('snap')?.refreshIndicator();
         this.events.fire('draw.historychange', { canUndo: this.canUndo(), canRedo: this.canRedo() });
     }
 
@@ -488,8 +674,8 @@ export default class GPISDraw {
         if (this.replayingHistory) return false;
         this.replayingHistory = true;
         try {
-            const edit = this.store.replay(action);
-            if (!edit) return false;
+            const replay = this.store.replay(action);
+            if (!replay) return false;
 
             const selectedIds = this.getSelectedIds().filter(id => this.store.has(id));
             this.selection.clearSelection();
@@ -500,11 +686,7 @@ export default class GPISDraw {
             }
             this._render();
 
-            const before = new Map(edit.before.map(feature => [feature.id, feature]));
-            const deleted = edit.before.filter(feature => !this.store.has(feature.id));
-            const created = edit.after.filter(feature => !before.has(feature.id));
-            const updated = edit.after.filter(feature => before.has(feature.id) &&
-                JSON.stringify(before.get(feature.id)) !== JSON.stringify(feature));
+            const { deleted, created, updated } = replay;
             if (deleted.length) this.events.fire('draw.delete', { features: deleted });
             if (created.length) this.events.fire('draw.create', { features: created });
             if (updated.length) this.events.fire('draw.update', { features: updated, action });
@@ -558,6 +740,191 @@ export default class GPISDraw {
         return this.selection.getSelectedPoints();
     }
 
+    /** Check selection and mode eligibility for Combine polygons. */
+    canCombineSelectedPolygons(): boolean {
+        return this._selectedPolygonsForCombine() !== null;
+    }
+
+    /** Combine separated polygons in collection order and return the first feature's ID. */
+    combineSelectedPolygons(): FeatureId | null {
+        const selected = this._selectedPolygonsForCombine();
+        if (!selected) return null;
+        const byId = new Map(selected.map(feature => [feature.id, feature]));
+        const ordered = this.store.getIds().flatMap(id => byId.get(id) ?? []);
+        const geometry = combinePolygons(ordered.map(feature => feature.geometry));
+        if (!geometry) return null;
+
+        const [{ id }, ...removed] = ordered;
+        try {
+            this.store.edit(() => {
+                this.store.update(id, { geometry });
+                const updated = this.store.get(id);
+                if (updated?.geometry !== geometry) throw new Error('Could not update the first polygon');
+                for (const feature of removed) {
+                    if (!this.store.delete(feature.id)) throw new Error('Could not remove a combined polygon');
+                }
+                return updated;
+            }, updated => {
+                this.selection.clearSelection();
+                this.selection.select(id);
+                if (this.selection.hasSelectedEdge()) this.selection.clearSelectedEdge();
+                this.events.fire('draw.delete', { features: removed });
+                this.events.fire('draw.update', { features: [updated], action: 'combine_polygons' });
+                this._render();
+            });
+        } catch (error) {
+            logger.warn('GPISDraw: Failed to combine polygons', error);
+            return null;
+        }
+        return id;
+    }
+
+    private _selectedPolygonsForCombine(): PolygonFeature[] | null {
+        if (this.getMode() !== 'simple_select' || this.getSingleFeatureMode()) return null;
+        const ids = this.getSelectedIds();
+        if (ids.length < 2) return null;
+        const features = ids.map(id => this.store.get(id));
+        return features.every(isOrdinaryPolygon) ? features : null;
+    }
+
+    /** Check selection and mode eligibility for Merge polygons. */
+    canMergeSelectedPolygons(): boolean {
+        if (this.getMode() !== 'simple_select' || this.getSingleFeatureMode()) return false;
+        const ids = this.getSelectedIds();
+        return ids.length >= 2 && ids.every(id => isPolygonAreaCandidate(this.store.get(id)));
+    }
+
+    /** Merge the selected areas and keep the survivor selected. */
+    mergeSelectedPolygons(): FeatureId | null {
+        return this.canMergeSelectedPolygons() ? this.mergePolygons(this.getSelectedIds()) : null;
+    }
+
+    /** Union the areas by exact ID and return the first input's ID in collection order. */
+    mergePolygons(ids: readonly FeatureId[]): FeatureId | null {
+        try {
+            const { survivor } = this.store.edit(() => applyPolygonMerge(this.store, ids), ({ survivor, removed }) => {
+                if (this.selection.isSelected(survivor.id) || removed.some(({ id }) => this.selection.isSelected(id))) {
+                    this.selection.setSelectedPoints(null);
+                }
+                if (this.selection.getSelectedEdge()?.featureId === survivor.id) this.selection.clearSelectedEdge();
+                this._notifyDeletedFeatures(removed);
+                this.events.fire('draw.update', { features: [survivor], action: 'merge_polygons' });
+                this._render();
+            });
+            return survivor.id;
+        } catch {
+            return null;
+        }
+    }
+
+    /** Check whether Cut polygon is available for the two selected features. */
+    canCutSelectedPolygons(): boolean {
+        const ids = this._cutSelection();
+        return ids !== null && ids.every(id => isPolygonArea(this.store.get(id)));
+    }
+
+    /** Cut the first selected feature with the second in simple-select mode. */
+    cutSelectedPolygons(): boolean {
+        const ids = this._cutSelection();
+        return ids !== null && this.cutPolygon(...ids);
+    }
+
+    private _cutSelection(): [FeatureId, FeatureId] | null {
+        const ids = this.getSelectedIds();
+        return this.getMode() === 'simple_select' && ids.length === 2 ? [ids[0], ids[1]] : null;
+    }
+
+    /** Subtract the cutter from the subject by exact ID and return whether the subject changed. */
+    cutPolygon(subjectId: FeatureId, cutterId: FeatureId): boolean {
+        try {
+            const result = this.store.edit(() => applyPolygonCut(this.store, subjectId, cutterId), result => {
+                if (result.kind === 'unchanged') return;
+                const { feature } = result;
+                if (result.kind === 'removed') {
+                    this._notifyDeletedFeatures([feature]);
+                } else {
+                    if (this.selection.getSelectedEdge()?.featureId === subjectId) this.selection.clearSelectedEdge();
+                    this.events.fire('draw.update', { features: [feature], action: 'cut_polygon' });
+                }
+                this._render();
+            });
+            return result.kind !== 'unchanged';
+        } catch {
+            return false;
+        }
+    }
+
+    /** Check for one eligible polygon and one eligible split line in simple-select mode. */
+    canSplitSelectedPolygon(): boolean {
+        return this._polygonSplitSelection() !== null;
+    }
+
+    /** Split the selected polygon and select both results. */
+    splitSelectedPolygon(): FeatureId | null {
+        const ids = this._polygonSplitSelection();
+        return ids ? this._splitPolygon(...ids, true) : null;
+    }
+
+    private _polygonSplitSelection(): [subjectId: FeatureId, lineId: FeatureId] | null {
+        const ids = this.getSelectedIds();
+        if (this.getMode() !== 'simple_select' || ids.length !== 2) return null;
+        const [first, second] = ids.map(id => this.store.get(id));
+        if (!first || !second) return null;
+        const [line, subject] = first.geometry?.type === 'LineString' ? [first, second] : [second, first];
+        return isPolygonSplitLine(line) && isPolygonArea(subject) ? [subject.id, line.id] : null;
+    }
+
+    /** Keep the left side at subjectId and return the new right-side ID. */
+    splitPolygon(subjectId: FeatureId, lineId: FeatureId): FeatureId | null {
+        return this._splitPolygon(subjectId, lineId, false);
+    }
+
+    private _splitPolygon(subjectId: FeatureId, lineId: FeatureId, selectResults: boolean): FeatureId | null {
+        try {
+            const result = this.store.edit(() => applyPolygonSplit(this.store, subjectId, lineId), result => {
+                if (!result) return;
+                if (this.selection.getSelectedEdge()?.featureId === subjectId) this.selection.clearSelectedEdge();
+                this.events.fire('draw.update', { features: [result.left], action: 'split_polygon' });
+                this.events.fire('draw.create', { features: [result.right] });
+                if (selectResults) this.select([subjectId, result.right.id]);
+                else this._render();
+            });
+            return result?.right.id ?? null;
+        } catch {
+            return null;
+        }
+    }
+
+    /** Rotate and scale the simple-select selection in Web Mercator as one edit. */
+    transformSelectedFeatures(transform: GeometryTransform): boolean {
+        if (this.getMode() !== 'simple_select') return false;
+        const ids = new Set(this.getSelectedIds());
+        if (!ids.size) return false;
+        const features: DrawFeature[] = this.store.getAll().features;
+        const selected = features.filter(({ id }) => ids.has(id));
+        if (selected.length !== ids.size) return false;
+
+        let updates: { feature: DrawFeature; geometry: Geometry }[];
+        try {
+            const apply = createGeometryTransform(transform);
+            updates = selected.flatMap(feature => {
+                const geometry = apply(feature);
+                return geometry === feature.geometry ? [] : [{ feature, geometry }];
+            });
+        } catch {
+            return false;
+        }
+        if (!updates.length) return false;
+
+        this.store.edit(() => {
+            for (const { feature, geometry } of updates) this.store.update(feature.id, { geometry });
+        }, () => {
+            this.events.fire('draw.update', { features: updates.map(({ feature }) => feature), action: 'transform' });
+            this._render();
+        });
+        return true;
+    }
+
     /**
      * Set a feature property
      * @param {string} id - Feature ID
@@ -565,8 +932,12 @@ export default class GPISDraw {
      * @param {*} value - Property value
      */
     setFeatureProperty(id: FeatureId, key: string, value: unknown): this {
-        this.store.setProperty(id, key, value);
-        this._render();
+        this.store.edit(() => this.store.setProperty(id, key, value), () => this._render());
+        return this;
+    }
+
+    setSharedVertexEditing(enabled: boolean): this {
+        this.options.sharedVertexEditing = enabled === true;
         return this;
     }
 
@@ -576,8 +947,12 @@ export default class GPISDraw {
      * @returns {GPISDraw}
      */
     setSingleFeatureMode(enabled: boolean): this {
-        this.options.singleFeatureMode = !!enabled;
-        logger.info('GPISDraw: Single feature mode', enabled ? 'enabled' : 'disabled');
+        const singleFeatureMode = !!enabled;
+        if (this.options.singleFeatureMode !== singleFeatureMode) {
+            this.options.singleFeatureMode = singleFeatureMode;
+            logger.info('GPISDraw: Single feature mode', enabled ? 'enabled' : 'disabled');
+            this.events.fire('draw.singlefeaturemodechange', { singleFeatureMode });
+        }
         return this;
     }
 
@@ -603,14 +978,8 @@ export default class GPISDraw {
     /** Remove one inner ring. `index` is the hole's position in listHoles() (穴 N is index N - 1). */
     removeHole(featureId: FeatureId, index: number): boolean {
         const feature = this.get(featureId);
-        const hole = feature ? listHoles(feature.geometry)[index] : undefined;
-        if (!feature || !hole) return false;
-        const withoutRing = (rings: Position[][]) => rings.filter((_, ring) => ring !== hole.ring);
-        const geometry = feature.geometry.type === 'Polygon'
-            ? { ...feature.geometry, coordinates: withoutRing(feature.geometry.coordinates) }
-            : feature.geometry.type === 'MultiPolygon'
-                ? { ...feature.geometry, coordinates: feature.geometry.coordinates.map((rings, part) => part === hole.part ? withoutRing(rings) : rings) }
-                : feature.geometry;
+        const geometry = feature && removeHole(feature.geometry, index);
+        if (!geometry) return false;
         this.store.update(featureId, { geometry });
         const updated = this.get(featureId);
         this.events.fire('draw.update', { features: updated ? [updated] : [], action: 'delete_hole' });
@@ -653,16 +1022,16 @@ export default class GPISDraw {
     splitLineAtPoint(featureId: FeatureId, lng: number, lat: number): FeatureId[] | null {
         const vertex = this._getPlugin('vertex');
         if (!vertex || typeof vertex.splitLineAtPoint !== 'function') return null;
-        return this.store.edit(() => vertex.splitLineAtPoint(featureId, lng, lat));
+        return vertex.splitLineAtPoint(featureId, lng, lat);
     }
 
     /**
-     * Register a custom mode
+     * Register a built-in mode
      * @param {string} name - Mode name
      * @param {Class} ModeClass - Mode class
      */
     private addMode(name: DrawModeName, ModeClass: ModeConstructor): this {
-        this.modes.set(name, ModeClass);
+        this.modes.set(name, () => new ModeClass(this));
         return this;
     }
 
@@ -695,12 +1064,12 @@ export default class GPISDraw {
         return this.plugins.get(name) || null;
     }
 
-    on<K extends keyof GPISDrawEventMap>(type: K, handler: (event: GPISDrawEventMap[K]) => void): this {
+    on<K extends keyof GPISDrawEventMap>(type: K, handler: (event: GPISDrawEventMap<CustomOptions>[K]) => void): this {
         this.events.on(type, handler);
         return this;
     }
 
-    off<K extends keyof GPISDrawEventMap>(type: K, handler: (event: GPISDrawEventMap[K]) => void): this {
+    off<K extends keyof GPISDrawEventMap>(type: K, handler: (event: GPISDrawEventMap<CustomOptions>[K]) => void): this {
         this.events.off(type, handler);
         return this;
     }
@@ -712,6 +1081,22 @@ export default class GPISDraw {
     _render(): void {
         const attachment = this.attachment;
         if (!attachment || attachment.detaching) return;
+        attachment.touch.validateDrag();
+        if (this.attachment !== attachment || attachment.detaching) return;
+        const mode = this.currentMode;
+        mode?.validateInteraction();
+        if (this.currentMode !== mode) return;
+
+        const anchor = mode?.getPendingPlacement()?.anchor ?? null;
+        const placementChanged = attachment.placementAnchor !== anchor;
+        if (placementChanged) {
+            attachment.placementAnchor = anchor;
+            attachment.renderer.setPointOverlay('placement-anchor', anchor ? {
+                type: 'Feature',
+                geometry: { type: 'Point', coordinates: [anchor.lng, anchor.lat] },
+                properties: {}
+            } : null);
+        }
 
         const allFeatures = this.store.getAll().features;
         const selectedIds = new Set(this.selection.getSelectedIds());
@@ -734,9 +1119,17 @@ export default class GPISDraw {
         }
 
         // Enrich features with active state
+        const circleMarkers: Feature<Point, DrawProperties>[] = [];
         const enrichedFeatures = allFeatures.map(feature => {
             const isSelected = feature.id !== undefined && selectedIds.has(feature.id);
             const preview = previews.get(feature.id);
+            for (const coordinates of circleCenters(preview ?? feature)) {
+                circleMarkers.push({
+                    type: 'Feature',
+                    geometry: { type: 'Point', coordinates },
+                    properties: { meta: 'circle-center' }
+                });
+            }
             const activeValue = isSelected ? 'true' : 'false';
             if (logger.enabled) {
                 logger.debug(`GPISDraw feature ${feature.id}: isSelected=${isSelected}, active='${activeValue}'`);
@@ -762,11 +1155,15 @@ export default class GPISDraw {
 
         attachment.renderer.render({
             type: 'FeatureCollection',
-            features: [...enrichedFeatures, ...modeFeatures, ...this._holeMarkerFeatures(previews.get(this.holeMarkers?.featureId))]
+            features: [
+                ...enrichedFeatures, ...modeFeatures, ...circleMarkers,
+                ...this._holeMarkerFeatures(previews.get(this.holeMarkers?.featureId))
+            ]
         });
 
         // Fire render event
         this.events.fire('draw.render');
+        if (placementChanged) this._notifyActionChange();
     }
 
     // No id/parent/coord_path, so select, drag and snap hit-tests ignore these.
@@ -796,20 +1193,38 @@ export default class GPISDraw {
         this.addMode('draw_polygon', DrawPolygonMode);
         this.addMode('draw_hole', DrawHoleMode);
         this.addMode('draw_line_string', DrawLineStringMode);
+        this.addMode('draw_freehand_line', DrawFreehandLineMode);
+        this.modes.set('draw_trace_line', () => new DrawTraceLineMode(this, () => this.snapReferenceFeatures));
         this.addMode('extend_line', DrawLineStringMode);
         this.addMode('draw_rectangle', DrawRectangleMode);
         this.addMode('draw_circle', DrawCircleMode);
         this.addMode('draw_circle_hole', DrawCircleMode);
         this.addMode('resize_shape', ResizeShapeMode);
+        this.addMode('move_features', MoveFeaturesMode);
         this.addMode('draw_point', DrawPointMode);
         this.addMode('simple_select', SimpleSelectMode);
+        this.addMode('box_select', BoxSelectMode);
+        this.addMode('lasso_select', LassoSelectMode);
         this.addMode('direct_select', DirectSelectMode);
         this.addMode('static', StaticMode);
+    }
+
+    private _registerCustomModes(catalog?: object): void {
+        const entries: [string, unknown][] = Object.entries(catalog ?? {});
+        for (const [name, factory] of entries) {
+            if (this.modes.has(name)) throw new Error(`Custom mode "${name}" conflicts with a built-in mode`);
+            if (typeof factory !== 'function') throw new TypeError(`Custom mode "${name}" requires a factory`);
+            const create = (context: CustomModeContext<unknown>): unknown => Reflect.apply(factory, undefined, [context]);
+            this.modes.set(name, () => new CustomMode(this, create));
+        }
     }
 
     private _initializePlugins(): void {
         this.addPlugin('snap', new SnapPlugin({
             getQueryLayers: this.options.snapQueryLayers,
+            getReferenceFeatures: () => this.snapReferenceFeatures,
+            getIntersectionsEnabled: () => this.snapIntersections,
+            getGrid: () => this.snapGrid,
             shouldIncludeFeature: this.options.snapFilterFn,
             defaultSnapDistance: this.snapDistance
         }));
@@ -821,18 +1236,24 @@ export default class GPISDraw {
      * @private
      */
     private _attachEventListeners(): void {
-        const { map, canvas } = this._requireAttachment();
+        const { map, canvas, touch, keyboard } = this._requireAttachment();
         map.on('click', this.handlers.click);
         map.on('mousemove', this.handlers.mousemove);
         map.on('mousedown', this.handlers.mousedown);
         map.on('mouseup', this.handlers.mouseup);
-        map.on('mouseout', this.handlers.cancelInteraction);
+        map.on('mouseout', this.handlers.mouseout);
         map.on('contextmenu', this.handlers.contextmenu);
         map.on('dblclick', this.handlers.dblclick);
+        map.on('touchstart', this.handlers.touchstart);
+        map.on('touchmove', this.handlers.touchmove);
+        map.on('touchend', this.handlers.touchend);
+        map.on('touchcancel', this.handlers.touchcancel);
         map.on('remove', this.handlers.remove);
-        canvas.addEventListener('blur', this.handlers.cancelInteraction);
+        touch.attach();
+        canvas.addEventListener('blur', this.handlers.canvasBlur);
 
-        if (this.options.keybindings) {
+        if (keyboard) {
+            canvas.addEventListener('focus', this.handlers.canvasFocus);
             canvas.addEventListener('keydown', this.handlers.keydown, true);
             canvas.addEventListener('keyup', this.handlers.keyup, true);
         }
@@ -843,26 +1264,36 @@ export default class GPISDraw {
      * @private
      */
     private _detachEventListeners(): void {
-        const { map, canvas } = this._requireAttachment();
+        const { map, canvas, touch, keyboard } = this._requireAttachment();
+        touch.detach();
         map.off('click', this.handlers.click);
         map.off('mousemove', this.handlers.mousemove);
         map.off('mousedown', this.handlers.mousedown);
         map.off('mouseup', this.handlers.mouseup);
-        map.off('mouseout', this.handlers.cancelInteraction);
+        map.off('mouseout', this.handlers.mouseout);
         map.off('contextmenu', this.handlers.contextmenu);
         map.off('dblclick', this.handlers.dblclick);
+        map.off('touchstart', this.handlers.touchstart);
+        map.off('touchmove', this.handlers.touchmove);
+        map.off('touchend', this.handlers.touchend);
+        map.off('touchcancel', this.handlers.touchcancel);
         map.off('remove', this.handlers.remove);
-        canvas.removeEventListener('blur', this.handlers.cancelInteraction);
+        canvas.removeEventListener('blur', this.handlers.canvasBlur);
 
-        if (this.options.keybindings) {
+        if (keyboard) {
+            canvas.removeEventListener('focus', this.handlers.canvasFocus);
             canvas.removeEventListener('keydown', this.handlers.keydown, true);
             canvas.removeEventListener('keyup', this.handlers.keyup, true);
+            keyboard.remove();
         }
     }
 
-    private _cancelInteraction(): void {
-        this.currentMode?.cancelInteraction();
+    /** @internal Cancel the current pointer interaction, including any claimed touch. */
+    _cancelInteraction(): void {
+        if (!this.attachment?.touch.cancelInteraction()) this.currentMode?.cancelInteraction();
         this.clearSnapIndicator();
+        this.attachment?.renderer.setPointOverlay('cursor-preview', null);
+        this._notifyActionChange();
     }
 
     /**
@@ -870,8 +1301,45 @@ export default class GPISDraw {
      * @private
      */
     private _onClick(e: MapMouseEvent): void {
-        if (!this.enabled || !this.currentMode) return;
-        return this.currentMode.onClick(e);
+        const attachment = this.attachment;
+        if (!attachment?.suppressMouseClick && !attachment?.touch.isTouchMouseEvent(e.originalEvent)) this._activate(e);
+    }
+
+    private _activate(event: DrawPointerEvent, input: 'pointer' | 'keyboard' = 'pointer'): void {
+        const mode = this.currentMode;
+        if (!this.enabled || !mode) return;
+        mode.validateInteraction();
+        if (this.currentMode !== mode) return;
+        const placing = mode.getPendingPlacement();
+        if (input === 'keyboard') mode.onKeyboardPlace(event);
+        else mode.onClick(event);
+        if (input === 'pointer' && event.pointerType !== 'touch') {
+            this.placementClick = Boolean(placing || this.currentMode?.getPendingPlacement());
+        }
+        this._notifyActionChange();
+    }
+
+    private _onTouchStart(event: MapTouchEvent): void {
+        const mode = this.currentMode;
+        if (!this.enabled || !mode) return;
+        this.attachment?.touch.start(event, isPlacementMode(this.currentModeName, mode) || mode.getPendingPlacement() !== null, input => {
+            if (this.currentMode !== mode) return null;
+            const isValid = mode.onTouchStart(input);
+            if (!isValid) return null;
+            return {
+                isValid,
+                move: input => mode.onMouseMove(input),
+                finish: input => {
+                    mode.onMouseUp(input);
+                    this._notifyActionChange();
+                },
+                cancel: () => {
+                    mode.cancelInteraction();
+                    this._notifyActionChange();
+                }
+            };
+        });
+        this._notifyActionChange();
     }
 
     /**
@@ -879,7 +1347,7 @@ export default class GPISDraw {
      * @private
      */
     private _onMouseMove(e: MapMouseEvent): void {
-        if (!this.enabled || !this.currentMode) return;
+        if (!this.enabled || !this.currentMode || this.attachment?.touch.isTouchMouseEvent(e.originalEvent)) return;
         return this.currentMode.onMouseMove(e);
     }
 
@@ -888,8 +1356,11 @@ export default class GPISDraw {
      * @private
      */
     private _onMouseDown(e: MapMouseEvent): void {
-        if (!this.enabled || !this.currentMode) return;
-        return this.currentMode.onMouseDown(e);
+        const attachment = this.attachment;
+        if (!this.enabled || !this.currentMode || !attachment || attachment.touch.isTouchMouseEvent(e.originalEvent)) return;
+        const suppressClick = this.currentMode.onMouseDown(e) === true;
+        if (!e.originalEvent || e.originalEvent.button === 0) attachment.suppressMouseClick = suppressClick;
+        this._notifyActionChange();
     }
 
     /**
@@ -897,8 +1368,9 @@ export default class GPISDraw {
      * @private
      */
     private _onMouseUp(e: MapMouseEvent): void {
-        if (!this.enabled || !this.currentMode) return;
-        return this.currentMode.onMouseUp(e);
+        if (!this.enabled || !this.currentMode || this.attachment?.touch.isTouchMouseEvent(e.originalEvent)) return;
+        this.currentMode.onMouseUp(e);
+        this._notifyActionChange();
     }
 
     /**
@@ -906,8 +1378,15 @@ export default class GPISDraw {
      * @private
      */
     private _onContextMenu(e: MapMouseEvent): void {
+        const touch = this.attachment?.touch;
+        if (touch?.isTouchMouseEvent(e.originalEvent)) {
+            touch.cancelInteraction();
+            e.originalEvent.preventDefault();
+            return;
+        }
         if (!this.enabled || !this.currentMode) return;
-        return this.currentMode.onContextMenu(e);
+        this.currentMode.onContextMenu(e);
+        this._notifyActionChange();
     }
 
     /**
@@ -916,6 +1395,16 @@ export default class GPISDraw {
      */
     private _onDblClick(e: MapMouseEvent): void {
         if (!this.enabled || !this.currentMode) return;
+        if (this.attachment?.suppressMouseClick || this.placementClick ||
+            this.currentModeName === 'box_select' || this.currentModeName === 'move_features') {
+            e.preventDefault();
+            this.placementClick = false;
+            return;
+        }
+        if (this.attachment?.touch.isTouchMouseEvent(e.originalEvent)) {
+            if (usesDrawingCursor(this.currentModeName, this.currentMode) || this.currentMode.getPendingPlacement()) e.preventDefault();
+            return;
+        }
         return this.currentMode.onDblClick(e);
     }
 
@@ -924,8 +1413,17 @@ export default class GPISDraw {
      * @private
      */
     private _onKeyDown(e: KeyboardEvent): void {
-        if (!this.enabled || !this.currentMode) return;
-        if ((this.currentModeName === 'simple_select' || this.currentModeName === 'direct_select' || this.currentModeName === 'resize_shape') &&
+        const attachment = this.attachment;
+        const keyboard = attachment?.keyboard;
+        if (!keyboard || e.target !== attachment.canvas || e.defaultPrevented || e.isComposing) return;
+        if (e.repeat && keyboard.isClaimed(e)) {
+            keyboard.claim(e);
+            return;
+        }
+        const mode = this.currentMode;
+        if (!this.enabled || !mode) return;
+        if ((this.currentModeName === 'simple_select' || this.currentModeName === 'direct_select' ||
+            this.currentModeName === 'resize_shape' || this.currentModeName === 'move_features') &&
             (e.metaKey || e.ctrlKey) && !e.altKey) {
             const key = e.key.toLowerCase();
             if (key === 'z' || key === 'y') {
@@ -935,7 +1433,69 @@ export default class GPISDraw {
                 return;
             }
         }
-        return this.currentMode.onKeyDown(e);
+        if (e.key === 'Enter' && mode.canFinish()) {
+            keyboard.claim(e);
+            if (!e.repeat) this.finish();
+            return;
+        }
+        if (e.key === 'Escape' && mode.canCancel()) {
+            keyboard.claim(e);
+            if (!e.repeat) this.cancel();
+            return;
+        }
+        if (!e.repeat && !e.altKey && !e.ctrlKey && !e.metaKey && this._onCanvasShortcut(e, mode, keyboard)) return;
+        mode.onKeyDown(e);
+        this._notifyActionChange();
+    }
+
+    private _onCanvasShortcut(event: KeyboardEvent, mode: BaseMode, keyboard: KeyboardInput): boolean {
+        const { key, shiftKey } = event;
+        const offset = arrowOffsets.get(key);
+        if (offset) {
+            const step = shiftKey ? 10 : 1;
+            if (!mode.onNudge({ x: offset.x * step, y: offset.y * step })) return false;
+        } else if (key === ' ' && !shiftKey && this._canPlaceWithKeyboard()) {
+            keyboard.claim(event);
+            const point = keyboard.center;
+            const lngLat = this.map.unproject([point.x, point.y]);
+            this._activate({ point, lngLat, preventDefault() {} }, 'keyboard');
+            return true;
+        } else if ((key === '[' || key === ']') && !shiftKey) {
+            const message = this._cycleKeyboardHandle(key === ']' ? 1 : -1);
+            if (!message) return false;
+            keyboard.announce(message);
+        } else if (key === 'Escape' && this.currentModeName === 'simple_select' && this.selection.hasSelection()) {
+            this.select([]);
+        } else {
+            return false;
+        }
+        keyboard.claim(event);
+        return true;
+    }
+
+    private _cycleKeyboardHandle(direction: 1 | -1): string | null {
+        if (this.currentModeName === 'simple_select') {
+            if (this.currentMode?.canCancel()) return null;
+            const selected = this.getSelected();
+            if (selected.length !== 1) return null;
+            const [feature] = selected;
+            if (resizableShape(feature)) {
+                this.changeMode('resize_shape', { featureId: feature.id });
+            } else if (feature.geometry.type === 'LineString' || feature.geometry.type === 'Polygon' ||
+                feature.geometry.type === 'MultiPolygon') {
+                this.changeMode('direct_select', { featureId: feature.id });
+            }
+        }
+        return this.currentMode?.cycleKeyboardHandle(direction) ?? null;
+    }
+
+    private _canPlaceWithKeyboard(): boolean {
+        return this.enabled && this.currentMode !== null && (this.currentModeName === 'simple_select' ||
+            isPlacementMode(this.currentModeName, this.currentMode) || this.currentMode.getPendingPlacement() !== null);
+    }
+
+    private _syncKeyboardTarget(): void {
+        this.attachment?.keyboard?.syncTarget(this._canPlaceWithKeyboard());
     }
 
     /**
@@ -943,6 +1503,14 @@ export default class GPISDraw {
      * @private
      */
     private _onKeyUp(e: KeyboardEvent): void {
+        const attachment = this.attachment;
+        const keyboard = attachment?.keyboard;
+        if (!keyboard || e.target !== attachment.canvas) return;
+        if (keyboard.release(e)) {
+            e.preventDefault();
+            e.stopPropagation();
+            return;
+        }
         if (!this.enabled || !this.currentMode) return;
         return this.currentMode.onKeyUp(e);
     }
@@ -1249,7 +1817,8 @@ export default class GPISDraw {
     setSnapMode(mode: SnapMode): this {
         this.snapMode = this.options.snapMode = normalizeSnapMode(mode);
         this.snapEnabled = this.options.snapEnabled = this.snapMode !== 'disabled';
-        if (!this.snapEnabled) this.clearSnapIndicator();
+        const refreshed = (this.snapIntersections || this.snapGrid) && this._getPlugin('snap')?.refreshIndicator();
+        if (!this.snapEnabled && !refreshed) this.clearSnapIndicator();
         logger.debug('GPISDraw: Snap mode set to', this.snapMode, 'snapEnabled:', this.snapEnabled);
         return this;
     }
@@ -1264,6 +1833,7 @@ export default class GPISDraw {
         const allowed = new Set<SnapTargets>(['all', 'vertices']);
         const next: SnapTargets = typeof targets === 'string' ? targets : 'all';
         this.snapTargets = allowed.has(next) ? next : 'all';
+        if (this.snapIntersections || this.snapGrid) this._getPlugin('snap')?.refreshIndicator();
         logger.debug('GPISDraw: Snap targets set to', this.snapTargets);
         return this;
     }
@@ -1281,10 +1851,25 @@ export default class GPISDraw {
 
     /** Update snapping as one configuration group. */
     setSnapOptions(options: SnapOptions = {}): this {
+        const { distance, intersections, referenceFeatures } = options;
+        const grid = parseSnapGrid(options.grid);
+        if (grid !== undefined) this.snapGrid = grid;
+        if (referenceFeatures !== undefined) {
+            this.snapReferenceFeatures = referenceFeatures ? structuredClone(referenceFeatures) : null;
+            if (!this._getPlugin('snap')?.refreshIndicator()) this.clearSnapIndicator();
+            if (this.currentMode instanceof DrawTraceLineMode) this.currentMode.validateInteraction();
+        }
         if (options.mode !== undefined) this.setSnapMode(options.mode);
         else if (options.enabled !== undefined) this.setSnapEnabled(options.enabled);
         if (options.targets !== undefined) this.setSnapTargets(options.targets);
-        if (typeof options.distance === 'number' && Number.isFinite(options.distance)) this.snapDistance = Math.max(1, options.distance);
+        if (typeof distance === 'number' && Number.isFinite(distance)) {
+            this.snapDistance = Math.max(1, distance);
+            if (this.snapIntersections || this.snapGrid) this._getPlugin('snap')?.refreshIndicator();
+        }
+        if (intersections !== undefined) {
+            this.snapIntersections = intersections === true;
+        }
+        if (intersections !== undefined || grid !== undefined) this._getPlugin('snap')?.refreshIndicator();
         return this;
     }
 }

@@ -3,7 +3,7 @@
 <head>
 	<meta charset="utf-8">
 	<meta name="viewport" content="width=device-width, initial-scale=1">
-	<title>GPIS Draw demo</title>
+	<title>Better Map Draw demo</title>
 	<link rel="stylesheet" href="../../node_modules/maplibre-gl/dist/maplibre-gl.css">
 	<style>
 		:root {
@@ -27,7 +27,7 @@
 		legend { padding: 0; margin: 0 0 .45rem; font-size: .875rem; font-weight: 650; }
 		.buttons { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .375rem; }
 
-		button, #selection-buffer {
+		button, input[type="number"] {
 			min-height: 2.5rem;
 			padding: .375rem .5rem;
 			border: 1px solid var(--edge);
@@ -46,8 +46,10 @@
 		:focus-visible { outline: 2px solid #b34310; outline-offset: 2px; }
 		label { display: flex; align-items: center; gap: .5rem; margin-bottom: .625rem; }
 		input[type="checkbox"] { accent-color: var(--green); }
-		#selection-buffer { inline-size: 4rem; }
-		#mode-hint { font-size: .875rem; min-height: 2.7em; margin-top: .5rem; }
+		#selection-buffer, #snap-grid-spacing { inline-size: 4rem; }
+		#numeric-transform input { inline-size: 5rem; }
+		#mode-hint, #keyboard-help { font-size: .875rem; }
+		#mode-hint { min-height: 2.7em; margin-top: .5rem; }
 		#error { font-size: .875rem; color: #902f17; }
 		#error:empty { display: none; }
 		details { margin-top: 1rem; }
@@ -72,41 +74,69 @@
 	</style>
 	<script src="../../node_modules/maplibre-gl/dist/maplibre-gl.js"></script>
 	<script type="importmap">
-		{ "imports": { "gpis-draw-lib_exp": "../../dist/index.js" } }
+		{ "imports": { "better-map-draw": "../../dist/index.js" } }
 	</script>
 	<script type="module" src="./main.js"></script>
 </head>
 <body>
 	<main>
 		<section class="controls" aria-label="Drawing controls">
-			<h1>GPIS Draw</h1>
+			<h1>Better Map Draw</h1>
 			<p id="editor-status" role="status">Waiting for the map</p>
 
 			<fieldset aria-describedby="mode-hint">
 				<legend>Tool</legend>
 				<div class="buttons">
 					<button type="button" data-mode="simple_select" aria-pressed="false" disabled>Select</button>
+					<button type="button" data-mode="box_select" data-map-toolbar-tool aria-pressed="false" disabled>Box select</button>
+					<button type="button" data-mode="lasso_select" data-map-toolbar-tool aria-pressed="false" disabled>Lasso select</button>
+					<button type="button" data-mode="move_features" data-map-toolbar-tool aria-pressed="false" disabled>Move</button>
 					<button type="button" data-mode="direct_select" aria-pressed="false" disabled>Edit vertices</button>
 					<button type="button" data-mode="resize_shape" aria-pressed="false" disabled>Resize shape</button>
 					<button type="button" data-mode="draw_point" data-map-toolbar-tool aria-pressed="false" disabled>Point</button>
 					<button type="button" data-mode="draw_line_string" data-map-toolbar-tool aria-pressed="false" disabled>Line</button>
+					<button type="button" data-mode="draw_freehand_line" data-map-toolbar-tool aria-pressed="false" disabled>Freehand line</button>
+					<button type="button" data-mode="draw_trace_line" data-map-toolbar-tool aria-pressed="false" disabled>Trace boundary</button>
 					<button type="button" data-mode="extend_line" aria-pressed="false" disabled>Extend line</button>
 					<button type="button" data-mode="draw_polygon" data-map-toolbar-tool aria-pressed="false" disabled>Polygon</button>
 					<button type="button" data-mode="draw_rectangle" data-map-toolbar-tool aria-pressed="false" disabled>Rectangle</button>
 					<button type="button" data-mode="draw_circle" data-map-toolbar-tool aria-pressed="false" disabled>Circle</button>
 					<button type="button" data-mode="draw_hole" aria-pressed="false" disabled>Hole (polygon)</button>
 					<button type="button" data-mode="draw_circle_hole" aria-pressed="false" disabled>Hole (circle)</button>
+					<button type="button" id="combine-polygons" disabled>Combine polygons</button>
+					<button type="button" id="merge-polygons" title="Merge the area covered by the selected polygons." disabled>Merge polygons</button>
+					<button type="button" id="cut-polygon" title="Cut the first selected polygon using the second." disabled>Cut polygon</button>
+					<button type="button" id="split-polygon" title="Split the selected polygon with a two-point line that crosses it." disabled>Split polygon</button>
+					<button type="button" id="other-trace-route" hidden>Other route</button>
+					<button type="button" id="done" disabled>Done</button>
+					<button type="button" id="cancel" disabled>Cancel</button>
 					<button type="button" id="delete-selected" disabled>Delete selected</button>
 					<button type="button" id="undo" disabled>Undo</button>
 					<button type="button" id="redo" disabled>Redo</button>
 				</div>
-				<p id="mode-hint">Choose a tool to draw on the map.</p>
+				<p id="mode-hint" aria-live="polite">Choose a tool to draw on the map.</p>
+				<p id="keyboard-help">Tab to the map. Press Space to place or select at the center marker. Press [ or ] to choose a vertex or resize handle. Use arrows to move the selection or handle, and hold Shift for 10 px steps. Press Escape to exit handle editing or clear the selection.</p>
 				<output id="resize-radius" aria-live="off" hidden></output>
+			</fieldset>
+
+			<fieldset id="numeric-transform" disabled>
+				<legend>Rotate and scale</legend>
+				<label>Clockwise angle (°) <input type="number" id="rotation-degrees" step="any" value="0" required></label>
+				<label>Scale factor <input type="number" id="scale-factor" min="0" step="any" value="1" required></label>
+				<button type="button" id="apply-transform" disabled>Apply about map center</button>
 			</fieldset>
 
 			<fieldset>
 				<legend>Map and data</legend>
+				<label><input type="checkbox" id="shared-vertex-editing" disabled> Move shared vertices</label>
 				<label><input type="checkbox" id="snap" disabled> Enable snapping</label>
+				<label><input type="checkbox" id="snap-intersections" disabled> Snap to intersections</label>
+				<label><input type="checkbox" id="snap-grid" disabled> Snap to grid</label>
+				<label>
+					Grid spacing
+					<input type="number" id="snap-grid-spacing" min="0" step="any" inputmode="decimal" value="50" disabled>
+					<small>projected m</small>
+				</label>
 				<label>
 					Selection buffer
 					<input type="number" id="selection-buffer" min="0" step="any" inputmode="decimal" disabled>

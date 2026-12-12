@@ -1,13 +1,15 @@
-# GPIS Draw
+# Better Map Draw
 
-GPIS Draw adds GeoJSON drawing and editing to MapLibre GL JS. Use it to draw
+Better Map Draw adds GeoJSON drawing and editing to MapLibre GL JS. Use it to draw
 points, lines, polygons, rectangles, circles, and holes. You can also move
 features and edit existing MultiPolygons. Your app decides how to save the GeoJSON.
 
+See the [changelog](CHANGELOG.md) for release notes and the [ISC license](LICENSE) for terms.
+
 ## Install the library
 
-GPIS Draw ships as ESM with TypeScript declarations. It requires MapLibre GL JS
-5.7 or later in the 5.x series.
+Better Map Draw ships as ESM with TypeScript declarations. Its npm peer range for
+MapLibre GL JS is `^5.6.1 || ^6.0.0`.
 
 In this checkout, use Node.js 24 to build the npm tarball.
 
@@ -20,7 +22,7 @@ In your app, install the tarball and MapLibre. Adjust the tarball path for
 your checkout.
 
 ```sh
-npm install ../gpis-draw-lib_exp/gpis-draw-lib_exp-0.1.0.tgz maplibre-gl@5.7.0
+npm install /path/to/better-map-draw-0.1.0-beta.1.tgz maplibre-gl@5.7.0
 ```
 
 ## Draw a polygon
@@ -31,7 +33,7 @@ user finishes the polygon.
 ```ts
 import type { Map } from 'maplibre-gl';
 import 'maplibre-gl/dist/maplibre-gl.css';
-import GPISDraw from 'gpis-draw-lib_exp';
+import GPISDraw from 'better-map-draw';
 
 export function startDrawing(map: Map) {
 	const draw = new GPISDraw().addTo(map);
@@ -41,7 +43,9 @@ export function startDrawing(map: Map) {
 }
 ```
 
-Click at least three vertices on the map. Press Enter to finish the polygon.
+Place at least three vertices on the map. With the canvas focused, press
+Space to place each vertex at the center marker. Use the arrows to pan the
+map between placements. Press Enter to finish the polygon.
 Call `draw.getAll()` to read the GeoJSON. Call `draw.remove()` to detach the
 editor. You can call `draw.addTo(map)` again to show the stored features.
 
@@ -49,10 +53,11 @@ editor. You can call `draw.addTo(map)` again to show the stored features.
 
 - Attach a toolbar, load and save features, and configure snapping. [Integration guide](docs/integration.md)
 - Look up constructor options, methods, modes, and events. [API reference](docs/api.md)
+- Create GeoJSON features in Node.js. [Headless API](docs/headless.md)
 
 ## Run the MapLibre demo
 
-Run the demo from the project root after `npm ci`. The command builds GPIS Draw
+Run the demo from the project root after `npm ci`. The command builds Better Map Draw
 and starts a local server with Python 3.
 
 ```sh
@@ -61,29 +66,66 @@ npm run demo
 
 Open [the demo](http://127.0.0.1:4173/examples/vanilla/).
 
-1. Choose **Polygon**. Click at least three points on the map and press Enter.
-2. Choose **Edit vertices**, then drag a vertex. Open **Stored GeoJSON** to see
-   the result.
-3. Choose **Add example polygon** to load a feature from the app. Drag from
-   inside the polygon to move it. The editor updates the GeoJSON when you
-   release the mouse. Press Escape during a move to keep the original position.
-4. Select **Enable snapping** and start a line near the dashed reference line.
-   Choose **Switch map style**. The dark style keeps the reference line and
-   hides the reference points. Check that you can still snap to the line.
+1. Choose **Polygon**. Click at least three points on the map and choose
+   **Done** or press Enter. Choose **Cancel** or press Escape to discard
+   a draft.
+2. Choose **Edit vertices**. Click or tap a vertex, then choose its
+   destination. Open **Stored GeoJSON** to see the result.
+3. Choose **Add example polygon** to load a feature from the app. Choose
+   **Move**, pick an anchor on the polygon, then pick its destination.
+   Pan or pinch between picks, or press Escape to cancel.
+4. With **Enable snapping** checked, start a line near a dashed reference line.
+   Select **Snap to intersections** and move the pointer near the crossing.
+   Choose **Switch map style**. The dark style keeps the reference lines and
+   hides the reference points. Check that you can still snap to the crossing.
 5. Choose **Detach editor**. Switch styles again. The map's reference layers
    remain visible. Choose **Attach editor** to restore your drawing.
-6. Select **Use the MapLibre toolbar** to try the package's own controls.
+6. Select **Use the MapLibre toolbar** to try **Done** and **Cancel** on the map.
    Clear the checkbox to return to the app's buttons. Your drawing stays in place.
 7. Choose **Circle**. Click the center. Move the pointer to preview the radius,
    then click the edge. Open **Stored GeoJSON** to see the circle as a Polygon.
-8. Choose **Resize shape** on the selected circle. Drag the blue edge handle
-   and check the radius. Choose **Undo** or **Redo** to replay the resize.
+   With **Enable snapping** checked, place another feature near the center or outline.
+8. Choose **Resize shape** on the selected circle. Click or tap the blue
+   edge handle, then place it and check the radius. Choose **Undo** or
+   **Redo** to replay the resize.
 9. Select a polygon. Choose **Hole (circle)** and click the center and edge
    inside the polygon. Use **Hole (polygon)** to place each vertex of a hole.
-10. Select a line and choose **Extend line**. Click either endpoint. Add
-    vertices, then press Enter.
-11. Choose **Select** and Shift-click multiple features. You can also hold
-    Shift and drag a box. Drag any selected feature to move the group.
+   Choose **Done** or press Enter to finish the polygon hole.
+10. Select a line and choose **Extend line**. Click either endpoint. Add at
+    least one vertex, then choose **Done** or press Enter.
+11. Choose **Select**. Cmd-click on macOS or Ctrl-click on Windows and Linux
+    to add or remove features. To select by area, choose **Box select** and
+    click or tap two opposite corners, or drag a box with no modifier key.
+    Shift-drag zooms the map. Use **Move** or drag any selected feature to
+    move the group. [Group selection guide](docs/integration.md#select-and-move-a-group)
+12. On a touch screen, tap a feature to select it. Drag the body, a vertex,
+    or a resize handle with one finger and lift to save. During another drag,
+    put down a second finger and pinch. The map zooms and the editor discards
+    the preview.
+13. With the keyboard, choose **Box select** and press Space at each corner.
+    Pan with the arrows between picks. Nudge the selected features with the
+    arrows, or press `[` or `]` with one feature selected to choose a vertex
+    or resize handle. Press Escape to leave handle editing or clear a selection.
+    [Keyboard guide](docs/integration.md#draw-and-edit-with-the-keyboard)
+14. Select an ordinary feature or group and switch to **Select**. Enter a
+    **Clockwise angle (°)** and **Scale factor**, then choose **Apply about map
+    center**. Undo restores the whole selection's geometry in one step.
+    [Rotate and scale](docs/api.md#rotate-and-scale-a-selection)
+15. Draw two overlapping polygons and choose **Select**. Clear the selection
+    with Escape, then Cmd-click or Ctrl-click the subject first and the cutter
+    second. Check the displayed order and choose **Cut polygon**.
+    [Cut a polygon](docs/integration.md#cut-a-polygon)
+16. Draw a two-point line that runs through an ordinary polygon. In
+    **Select**, pick the polygon and line in either order. Choose **Split
+    polygon** to select the two results. [Split a polygon](docs/integration.md#split-a-polygon)
+17. In multi-feature mode, select two overlapping ordinary polygons and choose
+    **Merge polygons**. The merged area stays selected. [Merge polygons](docs/integration.md#merge-polygons)
+18. Choose **Freehand line**. Drag with the primary mouse button or one finger,
+    then release to save. Undo removes the stroke in one step.
+    [Draw a freehand line](docs/integration.md#draw-a-freehand-line)
+19. Choose **Trace boundary**. Pick two points on the same dashed reference
+    line or polygon ring. Review the route and choose **Done**. On a ring,
+    try **Other route** before saving. [Trace a boundary](docs/integration.md#trace-a-boundary)
 
 ## Build and test the package
 
@@ -97,44 +139,32 @@ npm run build
 The build writes ESM and TypeScript declarations to `dist/`. Run
 `npm run test:watch` to rerun tests as you edit the source.
 
-The experimental package started from MapReferencer `dev` at `215cd4a`.
+The project started from MapReferencer `dev` at `215cd4a`.
 
 ## Check the packed package
 
-Run these commands from the project root. They pack the library and install it
-with MapLibre 5.7.0 in a fresh npm project.
+Run these commands from the project root with Node.js 24.
 
 ```sh
-consumer_dir=$(mktemp -d)
-npm pack --pack-destination "$consumer_dir"
-cd "$consumer_dir"
-npm init -y
-npm pkg set type=module
-npm install ./*.tgz maplibre-gl@5.7.0
-npm install --save-dev typescript@5.9.3
+npm ci
+npm exec -- playwright install --only-shell chromium
+npm run test:pack
 ```
 
-Save the following code as `index.ts` in the temporary project.
+The check packs the current checkout and installs the tarball into fresh
+vanilla and Vite projects with MapLibre GL JS 5.6.1, 5.7.0, 5.24.1, 6.0.0, and 6.22.0.
+It uses npm's default peer resolution. Vite 8.4.2 builds the production app.
+For MapLibre 6, the Vite fixture passes the worker URL from a `?worker&url`
+import to `setWorkerUrl`.
 
-```ts
-import GPISDraw, { type GPISDrawOptions } from 'gpis-draw-lib_exp';
-import type { Map } from 'maplibre-gl';
+TypeScript checks each consumer in strict mode. The vanilla fixture uses
+NodeNext with `skipLibCheck` because some MapLibre dependencies omit file
+extensions in declaration imports. The Vite fixture uses bundler resolution
+and checks dependency declarations. Node.js also imports both package entry
+points and creates a feature through the headless API.
 
-export function attach(map: Map) {
-	const options: GPISDrawOptions = { snapOptions: { enabled: false } };
-	const draw = new GPISDraw(options).addTo(map);
-	draw.changeMode('draw_polygon');
-	draw.on('draw.create', event => {
-		console.log(event.features.map(feature => feature.geometry.type));
-	});
-	return draw.getAll();
-}
-```
-
-Check the types and import the package in Node.js. The import check prints
-`FeatureCollection`.
-
-```sh
-npx tsc --module NodeNext --target ES2020 --strict --noEmit index.ts
-node --input-type=module -e "import GPISDraw from 'gpis-draw-lib_exp'; console.log(new GPISDraw().getAll().type)"
-```
+Chromium checks drawing and snapping, style replacement mid-draft, and
+repeated toolbar attachments. It tests freehand strokes with a mouse and with
+touch emulation, touch editing, and drawing, Box select, and keyboard nudging.
+The fixtures use local GeoJSON and glyph-free styles and check that host
+layers, sources, and map gestures still work after the editor is removed.

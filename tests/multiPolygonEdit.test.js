@@ -269,6 +269,19 @@ describe('DirectSelectMode — setup and move mode', () => {
     expect(draw.map.dragPan.enable).not.toHaveBeenCalled();
   });
 
+  it('does not commit the last preview if the final click puts the polygon past a pole', () => {
+    const { draw, feature, mode } = makeMode();
+    const original = structuredClone(feature);
+    mode.state = mode.onSetup({ featureId: 'P' });
+    mode._enterMoveMode({ lngLat: { lng: 0, lat: 0 } });
+    mode._updateMoveMode({ lngLat: { lng: 0, lat: 5 } });
+    expect(mode.getFeaturePreviews()[0].geometry).not.toEqual(original.geometry);
+    mode.onClick({ lngLat: { lng: 0, lat: 89 } });
+    expect(feature).toEqual(original);
+    expect(draw.store.update).not.toHaveBeenCalled();
+    expect(draw.events.fire).not.toHaveBeenCalledWith('draw.update', expect.anything());
+  });
+
   it('restores an uncommitted polygon move when the mode stops', () => {
     const { draw, feature, mode } = makeMode();
     const originalCoordinates = structuredClone(feature.geometry.coordinates);
@@ -376,6 +389,7 @@ describe('DirectSelectMode — MultiPolygon measurement overlays (Cluster A)', (
     const renderMode = new DirectSelectMode({
       map: null,
       get: (id) => (id === 'M' ? mpFeature : null),
+      _getPlugin: () => null,
     });
     renderMode.state = { featureId: 'M', hoverPoint: null };
 

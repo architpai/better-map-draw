@@ -5,7 +5,7 @@ import { calculateGeodesicDistance, createCirclePolygon } from '../utils/geometr
 import { circleProperties } from '../utils/resizableShape.js';
 import { BaseMode } from './BaseMode.js';
 import { commitHole } from './commitHole.js';
-import { resolveDrawingInput, showDrawingSnap } from './drawingSnap.js';
+import { resolveDrawingInput, showDrawingPreview, showDrawingSnap } from './drawingSnap.js';
 
 type CircleState =
     | { stage: 'center' }
@@ -30,7 +30,7 @@ export class DrawCircleMode extends BaseMode<CircleState> {
 
     onClick(event: DrawPointerEvent): void {
         const { coordinates, snap } = resolveDrawingInput(this.draw, event, this.holeTarget?.featureId);
-        showDrawingSnap(this.draw, snap);
+        showDrawingPreview(this.draw, coordinates, snap);
 
         if (this.state.stage === 'center') {
             this.state = { stage: 'edge', center: coordinates, preview: null };
@@ -59,7 +59,7 @@ export class DrawCircleMode extends BaseMode<CircleState> {
         const feature: DrawFeature = {
             type: 'Feature',
             geometry,
-            properties: circleProperties(center, calculateGeodesicDistance(center, geometry.coordinates[0][0]))
+            properties: circleProperties(calculateGeodesicDistance(center, geometry.coordinates[0][0]))
         };
         const ids = this.draw.add(feature);
         this.draw.events.fire('draw.create', { features: [{ ...feature, id: ids[0] }] });
@@ -73,7 +73,7 @@ export class DrawCircleMode extends BaseMode<CircleState> {
 
     onMouseMove(event: DrawPointerEvent): void {
         const { coordinates, snap } = resolveDrawingInput(this.draw, event, this.holeTarget?.featureId);
-        showDrawingSnap(this.draw, snap);
+        showDrawingPreview(this.draw, coordinates, snap, { replayPreview: () => this.onMouseMove(event) });
         if (this.state.stage === 'edge') {
             this.state.preview = createCirclePolygon(this.state.center, coordinates);
             this.draw._render();
@@ -82,23 +82,21 @@ export class DrawCircleMode extends BaseMode<CircleState> {
 
     onContextMenu(event: DrawPointerEvent): void {
         event.preventDefault();
-        this.cancelDrawing();
+        this.cancel();
     }
 
-    onKeyDown(event: KeyboardEvent): void {
-        if (event.key === 'Escape') {
-            event.preventDefault();
-            this.cancelDrawing();
-        }
+    canCancel(): boolean {
+        return true;
     }
 
-    private cancelDrawing(): void {
+    cancel(): boolean {
         const featureId = this.holeTarget?.featureId;
         if (featureId !== undefined && this.draw.get(featureId)) {
             this.draw.changeMode('direct_select', { featureId });
         } else {
             this.draw.changeMode('simple_select');
         }
+        return true;
     }
 
     toDisplayFeatures(): DrawFeature[] {
@@ -107,7 +105,7 @@ export class DrawCircleMode extends BaseMode<CircleState> {
         const features: DrawFeature[] = [{
             type: 'Feature',
             geometry: { type: 'Point', coordinates: this.state.center },
-            properties: { active: 'true' }
+            properties: { meta: 'circle-center' }
         }];
         if (this.state.preview) {
             features.push({

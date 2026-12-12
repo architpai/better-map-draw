@@ -1,6 +1,6 @@
 {
-  "name": "gpis-draw-lib_exp",
-  "version": "0.1.0",
+  "name": "better-map-draw",
+  "version": "0.1.0-beta.1",
   "description": "A TypeScript drawing and geometry editing library for MapLibre GL JS.",
   "license": "ISC",
   "type": "module",
@@ -16,25 +16,29 @@
       "import": "./dist/headless.js"
     }
   },
-  "files": ["dist", "docs"],
+  "files": ["dist", "docs", "CHANGELOG.md", "THIRD_PARTY_NOTICES.txt"],
   "scripts": {
     "prebuild": "node -e \"require('node:fs').rmSync('dist', { recursive: true, force: true })\"",
-    "build": "tsc",
+    "build": "tsc && node scripts/build-polygon-clipping.mjs",
     "demo": "npm run build && python3 -m http.server 4173 --bind 127.0.0.1",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
+    "test:pack": "node scripts/check-packed-package.mjs",
     "test:watch": "vitest",
     "prepack": "npm run build"
   },
   "peerDependencies": {
-    "maplibre-gl": "^5.7.0"
+    "maplibre-gl": "^5.6.1 || ^6.0.0"
   },
   "dependencies": {
     "@types/geojson": "^7946.0.16"
   },
   "devDependencies": {
+    "esbuild": "0.28.2",
     "jsdom": "28.1.0",
     "maplibre-gl": "5.7.0",
+    "playwright": "1.66.0",
+    "polygon-clipping": "0.15.7",
     "typescript": "5.9.3",
     "vitest": "3.2.4"
   }

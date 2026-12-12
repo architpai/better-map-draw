@@ -3,13 +3,15 @@
  * Allows dragging vertices, adding midpoints, deleting vertices
  */
 
-import { BaseMode } from './BaseMode.js';
+import { BaseMode, isUnmodifiedPrimaryInput } from './BaseMode.js';
+import type { PendingPlacement } from './BaseMode.js';
 import { FeatureDrag } from './FeatureDrag.js';
 import { GeometryDraft } from './GeometryDraft.js';
-import { featureHits, queryDrawFeatures } from './featureHits.js';
+import { SharedVertexMove } from './SharedVertexMove.js';
+import { featureHits, nearestTouchHandle, queryDrawFeatures } from './featureHits.js';
+import { nudgePosition } from '../core/KeyboardInput.js';
 import { closestPointOnSegment, parseCoordPath, calculatePolygonAngles, calculateAngleDisplayPosition, calculateEdgeLengths, calculateEdgeDisplayPosition } from '../utils/geometry.js';
-import { resizableShape, translateCircle } from '../utils/resizableShape.js';
-import type { CircleShape } from '../utils/resizableShape.js';
+import { translateFeature, vertexPosition as positionAtPath } from '../utils/geometryEdits.js';
 import logger from '../core/logger.js';
 import type { Feature, Point, Position } from 'geojson';
 import type { MapGeoJSONFeature } from 'maplibre-gl';
@@ -39,6 +41,7 @@ interface FollowingVertex {
 
 interface GuideVertex extends ScreenPoint {
     index: number;
+    coordinates: Position;
 }
 
 interface AxisGuides {
@@ -55,11 +58,9 @@ interface DirectSelectState {
     coordPath: string | null;
     draggedVertex: EditMapFeature | null;
     isDragging: boolean;
-    dragStartPoint: { lng: number; lat: number } | null;
-    cursorFollowing: boolean;
-    followingVertex: FollowingVertex | null;
+    dragStartPoint: ScreenPoint | null;
+    followingVertex: (FollowingVertex & { anchor: DrawPointerEvent['lngLat'] }) | null;
     mouseDownPoint: ScreenPoint | null;
-    mouseDownTime: number | null;
     hoverPoint: EditPointFeature | null;
     lastClickTime: number | null;
     lastClickPoint: ScreenPoint | null;
@@ -101,6 +102,13 @@ function vertexReference(feature: { properties: EditProperties }): FollowingVert
         : null;
 }
 
+function vertexPosition(geometry: DrawFeature['geometry'], coordPath: string): Position | undefined {
+    const path = parseCoordPath(coordPath);
+    if (!path || (geometry.type === 'LineString' && path.ring !== 0) ||
+        (geometry.type !== 'MultiPolygon' && path.poly !== undefined)) return;
+    return positionAtPath(geometry, path);
+}
+
 interface GuideOverlayOptions {
     preview?: { lngLat: Position } | null;
     previewAnchors?: Array<{ lngLat: Position; label?: string }>;
@@ -119,7 +127,8 @@ export class DirectSelectMode extends BaseMode<DirectSelectState> {
     private moveModeSetupTimer: ReturnType<typeof setTimeout> | null = null;
     private readonly featureDrag = new FeatureDrag(this.draw);
     private readonly geometryDraft = new GeometryDraft(this.draw);
-    private movingCircle: CircleShape | null = null;
+    private sharedVertexMove: SharedVertexMove | null = null;
+    private touchVertexOffset: ScreenPoint | null = null;
 
     onSetup(rawOptions: Record<string, unknown> = {}): DirectSelectState {
         const opts = rawOptions as unknown as DirectSelectOptions;
@@ -136,10 +145,8 @@ export class DirectSelectMode extends BaseMode<DirectSelectState> {
             draggedVertex: null,
             isDragging: false,
             dragStartPoint: null,
-            cursorFollowing: false,     // Track if in cursor-following mode
-            followingVertex: null,       // Store vertex being followed: {featureId, coordPath}
-            mouseDownPoint: null,        // Track mousedown position to detect drag vs click
-            mouseDownTime: null,         // Track mousedown time
+            followingVertex: null,
+            mouseDownPoint: null,
             hoverPoint: null,            // Temporary point on edge for adding new vertex
             // Double-tap state for move mode
             lastClickTime: null,
@@ -176,7 +183,7 @@ export class DirectSelectMode extends BaseMode<DirectSelectState> {
         }
 
         // If enterMoveMode is true, immediately enter move mode
-        if (opts.enterMoveMode && opts.moveAnchor && featureId) {
+        if (opts.enterMoveMode && opts.moveAnchor && featureId !== null) {
             const moveAnchor = opts.moveAnchor;
             if (logger.enabled) {
                 logger.debug('DirectSelectMode.onSetup: enterMoveMode requested, entering move mode');
@@ -194,6 +201,7 @@ export class DirectSelectMode extends BaseMode<DirectSelectState> {
 
     onStop(): void {
         this.featureDrag.cancel();
+        if (this.state.followingVertex) this._discardFollowingVertex();
         if (this.moveModeSetupTimer !== null) {
             clearTimeout(this.moveModeSetupTimer);
             this.moveModeSetupTimer = null;
@@ -202,6 +210,7 @@ export class DirectSelectMode extends BaseMode<DirectSelectState> {
         // A move stays provisional until the placement click confirms it.
         this._exitMoveMode(true);
         this.geometryDraft.cancel();
+        this.sharedVertexMove = null;
 
         // Clear vertex highlighting
         const vertexPlugin = this.draw._getPlugin('vertex');
@@ -227,33 +236,83 @@ export class DirectSelectMode extends BaseMode<DirectSelectState> {
     }
 
     getFeaturePreviews(): DrawFeature[] {
+        if (this.sharedVertexMove) return this.sharedVertexMove.previews;
         const preview = this.geometryDraft.preview;
         return preview ? [preview] : this.featureDrag.previews;
     }
 
+    getPendingPlacement(): PendingPlacement | null {
+        const anchor = this.state.followingVertex?.anchor;
+        return anchor ? { anchor, step: 'vertex_destination' } : null;
+    }
+
+    validateInteraction(): void {
+        const vertex = this.state.followingVertex;
+        if (!vertex) return;
+        const valid = this.sharedVertexMove?.isCurrent ?? Boolean(this.geometryDraft.preview);
+        if (!valid || !this.draw.selection.isSelected(vertex.featureId)) {
+            this._discardFollowingVertex();
+        }
+    }
+
     cancelInteraction(): void {
+        if (this.state.followingVertex) return;
         const canceledDrag = this.featureDrag.cancel();
-        const canceledDraft = this.geometryDraft.cancel();
-        if (canceledDraft) {
+        const canceledDraft = this.geometryDraft.cancel() || this.sharedVertexMove !== null;
+        this.sharedVertexMove = null;
+        const canceledVertex = this.state.isDragging;
+        if (canceledDraft || canceledVertex) {
             this.state.isDragging = false;
             this.state.draggedVertex = null;
-            this.state.cursorFollowing = false;
-            this.state.followingVertex = null;
+            this.state.dragStartPoint = null;
+            this.state.draggedVertexMoved = false;
             this.state.moveMode = false;
             this.state.moveAnchorOffset = null;
             this.state.moveOriginalCoords = null;
-            this.movingCircle = null;
+            this.touchVertexOffset = null;
             this._restoreDragPan();
             this._clearAxisGuides();
             this.draw._getPlugin('vertex')?.clearActiveMoveState();
             this.draw._getPlugin('vertex')?.clearActiveVertexHighlight();
+            this.draw._getPlugin('snap')?.clearIndicator();
         }
-        if (canceledDrag || canceledDraft) this.draw._render();
+        if (canceledDrag || canceledDraft || canceledVertex) this.draw._render();
+    }
+
+    private _discardFollowingVertex(): void {
+        this.geometryDraft.cancel();
+        this.sharedVertexMove = null;
+        this._clearFollowingVertex();
+        this.draw._getPlugin('vertex')?.clearActiveMoveState();
+        this.draw._getPlugin('vertex')?.clearActiveVertexHighlight();
+    }
+
+    private _clearFollowingVertex(): void {
+        this.state.followingVertex = null;
+        this.state.mouseDownPoint = null;
+        this._clearAxisGuides();
+        this.draw._getPlugin('snap')?.clearIndicator();
     }
 
     private _editingFeature(id: FeatureId): DrawFeature | null {
+        const shared = this.sharedVertexMove;
+        if (shared) return shared.previewFor(id) ?? this.draw.get(id);
         const preview = this.geometryDraft.preview;
         return preview?.id === id ? preview : this.draw.get(id);
+    }
+
+    private _startSharedVertexMove(ref: FollowingVertex): SharedVertexMove | null {
+        if (!this.draw.options.sharedVertexEditing) return null;
+        const feature = this.draw.get(ref.featureId);
+        const position = feature && vertexPosition(feature.geometry, ref.coordPath);
+        return position ? SharedVertexMove.start(this.draw, ref.featureId, position) : null;
+    }
+
+    private _commitVertexDraft(): void {
+        const shared = this.sharedVertexMove;
+        this.sharedVertexMove = null;
+        if (shared) shared.commit();
+        else this._commitGeometryDraft('change_coordinates');
     }
 
     private _commitGeometryDraft(action: 'move' | 'change_coordinates', properties?: DrawFeature['properties']): void {
@@ -274,18 +333,37 @@ export class DirectSelectMode extends BaseMode<DirectSelectState> {
             this._initializeAxisGuides(this.state.draggedVertex);
             return;
         }
-        if (this.state?.cursorFollowing && this.state.followingVertex) {
+        if (this.state?.followingVertex) {
             const { featureId, coordPath } = this.state.followingVertex;
             this._initializeAxisGuidesForCoordPath(featureId, coordPath);
             return;
         }
         const activeMove = this.draw._getPlugin('vertex')?.state?.activeMove;
-        if (activeMove?.featureId && activeMove.coordPath) {
+        if (activeMove?.coordPath) {
             this._initializeAxisGuidesForCoordPath(activeMove.featureId, activeMove.coordPath);
         }
     }
 
     onClick(e: DrawPointerEvent): void {
+        if (this.state.followingVertex) {
+            const start = this.state.mouseDownPoint;
+            this.state.mouseDownPoint = null;
+            if (isUnmodifiedPrimaryInput(e) &&
+                (e.pointerType === 'touch' || !start || Math.hypot(e.point.x - start.x, e.point.y - start.y) <= 5)) {
+                this._placeFollowingVertex(e);
+            }
+            return;
+        }
+
+        if (e.pointerType === 'touch') {
+            const { featureId, isDragging, moveMode } = this.state;
+            const feature = featureId === null ? null : this.draw.get(featureId);
+            const hit = featureId !== null && feature && !isDragging && !moveMode && !this.featureDrag.active &&
+                this.draw.selection.isSelected(featureId) ? this._touchVertexHit(e, featureId, feature.geometry) : null;
+            if (hit) this._startFollowingVertex(hit.handle);
+            else this.selectAtTap(e.point);
+            return;
+        }
         if (this.featureDrag.consumeClick()) return;
 
         if (logger.enabled) {
@@ -331,34 +409,8 @@ export class DirectSelectMode extends BaseMode<DirectSelectState> {
             if (logger.enabled) {
                 logger.debug('DirectSelectMode.onClick: in move mode, placing polygon');
             }
-            this._exitMoveMode(false); // false = don't cancel, keep new position
-            return;
-        }
-
-        // If in cursor-following mode, check if this was a drag or a click
-        if (this.state.cursorFollowing && this.state.followingVertex) {
-            // Check if this was a drag gesture (user panning the map)
-            if (this.state.mouseDownPoint) {
-                const dx = Math.abs(e.point.x - this.state.mouseDownPoint.x);
-                const dy = Math.abs(e.point.y - this.state.mouseDownPoint.y);
-                const distance = Math.sqrt(dx * dx + dy * dy);
-
-                // If moved more than 5 pixels, treat as drag (pan), not click
-                if (distance > 5) {
-                    if (logger.enabled) {
-                        logger.debug('DirectSelectMode.onClick: drag detected, not placing vertex');
-                    }
-                    this.state.mouseDownPoint = null;
-                    return;
-                }
-            }
-
-            // This was a click - place the vertex
-            if (logger.enabled) {
-                logger.debug('DirectSelectMode.onClick: placing vertex at cursor position');
-            }
-            this._placeFollowingVertex(e);
-            this.state.mouseDownPoint = null;
+            this._updateMoveMode(e);
+            this._exitMoveMode(false);
             return;
         }
 
@@ -388,7 +440,7 @@ export class DirectSelectMode extends BaseMode<DirectSelectState> {
                     logger.debug('DirectSelectMode.onClick: entering cursor-following mode for vertex');
                 }
                 // Enter cursor-following mode for this vertex
-                this._startFollowingVertex(vertex);
+                if (isUnmodifiedPrimaryInput(e)) this._startFollowingVertex(vertex);
             }
             return;
         }
@@ -435,21 +487,40 @@ export class DirectSelectMode extends BaseMode<DirectSelectState> {
         }
     }
 
+    private selectAtTap(point: ScreenPoint): void {
+        this.state.lastClickTime = null;
+        this.state.lastClickPoint = null;
+        if (this.featureDrag.active || this.state.moveMode || this.state.isDragging) return;
+
+        const [feature] = featureHits(this.draw, point, { buffer: this.draw.options.touchHitBuffer });
+        if (!feature) return;
+        const { id: featureId, geometry } = feature;
+        if (featureId === this.state.featureId) {
+            const selected = this.draw.getSelectedIds();
+            if (selected.length !== 1 || selected[0] !== featureId) this.draw.select(featureId);
+        } else if (geometry.type === 'Polygon' || geometry.type === 'LineString' || geometry.type === 'MultiPolygon') {
+            if (this.draw.selection.hasSelectedEdge()) this.draw.selection.clearSelectedEdge();
+            this.draw.changeMode('direct_select', { featureId });
+        } else {
+            this.draw.select(featureId);
+            this.draw.changeMode('simple_select');
+        }
+    }
+
     onMouseDown(e: DrawPointerEvent): void {
         this.featureDrag.resetClick();
-        if (this.state.moveMode || this.featureDrag.active) return;
+        if (this.state.moveMode || this.featureDrag.active || !isUnmodifiedPrimaryInput(e)) return;
 
         if (logger.enabled) {
             logger.debug('DirectSelectMode.onMouseDown called at', e.point);
         }
 
         // If in cursor-following mode, record mousedown for drag detection (to distinguish click from pan)
-        if (this.state.cursorFollowing) {
+        if (this.state.followingVertex) {
             if (logger.enabled) {
                 logger.debug('DirectSelectMode.onMouseDown: cursor-following active, recording position');
             }
             this.state.mouseDownPoint = e.point;
-            this.state.mouseDownTime = Date.now();
             return;
         }
 
@@ -461,48 +532,70 @@ export class DirectSelectMode extends BaseMode<DirectSelectState> {
         );
 
         if (vertex) {
-            if (logger.enabled) {
-                logger.debug('DirectSelectMode.onMouseDown: starting vertex drag');
-            }
-
-            // Disable map dragPan during vertex drag
-            if (this.map.dragPan.isEnabled()) {
-                this.map.dragPan.disable();
-                this.dragPanDisabled = true;
-            }
-
-            this.state.isDragging = true;
-            this.state.draggedVertex = vertex;
-            this.state.dragStartPoint = e.lngLat;
-            this.state.hoverPoint = null; // Clear hover point when dragging
-            this.state.draggedVertexMoved = false;
-
-            // Initialize axis guides if enabled
-            if (this.draw.axisGuidesEnabled && vertex.properties.meta === 'vertex') {
-                this._initializeAxisGuides(vertex);
-            }
-
-            const vertexPlugin = this.draw._getPlugin('vertex');
-            const vertexRef = vertexReference(vertex);
-            if (vertexPlugin && vertexRef) {
-                vertexPlugin.setActiveMoveState({
-                    method: 'drag',
-                    ...vertexRef
-                });
-            }
-
-            // Prevent map panning
-            e.preventDefault();
-            if (e.originalEvent) {
-                e.originalEvent.stopPropagation();
-            }
+            this._startVertexDrag(vertex, e);
             return;
         }
 
         const featureId = this.state.featureId;
-        if (featureId !== null && featureHits(this.draw, e.point, features).some(feature => feature.id === featureId)) {
+        if (featureId !== null && featureHits(this.draw, e.point, { directHits: features }).some(feature => feature.id === featureId)) {
             this.featureDrag.start(featureId, e);
         }
+    }
+
+    onTouchStart(e: DrawPointerEvent): (() => boolean) | null {
+        const { featureId, isDragging, moveMode, followingVertex } = this.state;
+        if (featureId === null || isDragging || moveMode || followingVertex || this.featureDrag.active ||
+            !this.draw.selection.isSelected(featureId)) return null;
+        const feature = this.draw.get(featureId);
+        if (!feature) return null;
+
+        this.state.lastClickTime = null;
+        this.state.lastClickPoint = null;
+        const { geometry } = feature;
+        const hit = this._touchVertexHit(e, featureId, geometry);
+        if (hit) {
+            this.touchVertexOffset = { x: hit.point.x - e.point.x, y: hit.point.y - e.point.y };
+            this._startVertexDrag(hit.handle, e);
+            return () => this.state.draggedVertex === hit.handle && this.draw.selection.isSelected(featureId) &&
+                this.draw.get(featureId) === feature && feature.geometry === geometry &&
+                (this.sharedVertexMove?.isCurrent ?? true);
+        }
+
+        const hits = featureHits(this.draw, e.point, { buffer: this.draw.options.touchHitBuffer });
+        return hits.some(({ id }) => id === featureId) && this.featureDrag.start(featureId, e)
+            ? () => this.featureDrag.hasValidTargets : null;
+    }
+
+    private _touchVertexHit(e: DrawPointerEvent, featureId: FeatureId, geometry: DrawFeature['geometry']) {
+        return nearestTouchHandle(this.draw, e, handle => {
+            if (handle.properties?.meta !== 'vertex') return null;
+            const ref = vertexReference(handle);
+            const coordinates = ref?.featureId === featureId ? vertexPosition(geometry, ref.coordPath) : undefined;
+            return coordinates ? { handle, coordinates } : null;
+        });
+    }
+
+    private _startVertexDrag(vertex: EditMapFeature, e: DrawPointerEvent): void {
+        debugLog('DirectSelectMode: starting vertex drag');
+        if (this.map.dragPan.isEnabled()) {
+            this.map.dragPan.disable();
+            this.dragPanDisabled = true;
+        }
+
+        this.state.isDragging = true;
+        this.state.draggedVertex = vertex;
+        this.state.dragStartPoint = e.point;
+        this.state.hoverPoint = null;
+        this.state.draggedVertexMoved = false;
+
+        const vertexRef = vertexReference(vertex);
+        this.sharedVertexMove = vertexRef && this._startSharedVertexMove(vertexRef);
+        if (this.draw.axisGuidesEnabled) this._initializeAxisGuides(vertex);
+
+        if (vertexRef) this.draw._getPlugin('vertex')?.setActiveMoveState({ method: 'drag', ...vertexRef });
+
+        e.preventDefault();
+        e.originalEvent?.stopPropagation();
     }
 
     onMouseMove(e: DrawPointerEvent): void {
@@ -526,7 +619,7 @@ export class DirectSelectMode extends BaseMode<DirectSelectState> {
         if (logger.enabled) {
             logger.debug('DirectSelectMode.onMouseMove state', {
                 isDragging: this.state.isDragging,
-                cursorFollowing: this.state.cursorFollowing,
+                cursorFollowing: this.state.followingVertex !== null,
                 moveMode: this.state.moveMode
             });
         }
@@ -538,7 +631,7 @@ export class DirectSelectMode extends BaseMode<DirectSelectState> {
         }
 
         // Handle cursor-following mode
-        if (this.state.cursorFollowing && this.state.followingVertex) {
+        if (this.state.followingVertex) {
             if (logger.enabled) {
                 logger.debug('DirectSelectMode.onMouseMove: updating cursor-following vertex');
             }
@@ -579,12 +672,14 @@ export class DirectSelectMode extends BaseMode<DirectSelectState> {
             });
         }
 
+        const sharedDrag = this.state.isDragging && this.sharedVertexMove !== null;
         if (this.state.isDragging && this.state.draggedVertex) {
             if (logger.enabled) {
                 logger.debug('DirectSelectMode.onMouseUp: completing drag');
             }
-            // Complete vertex drag
+            this._dragVertex(e);
             this._completeDrag();
+            if (e.pointerType === 'touch' || sharedDrag) this.draw._getPlugin('snap')?.clearIndicator();
         }
 
         this._restoreDragPan();
@@ -592,6 +687,8 @@ export class DirectSelectMode extends BaseMode<DirectSelectState> {
         this.state.isDragging = false;
         this.state.draggedVertex = null;
         this.state.dragStartPoint = null;
+        this.touchVertexOffset = null;
+        if (sharedDrag) this.draw._render();
     }
 
     private _restoreDragPan(): void {
@@ -602,6 +699,10 @@ export class DirectSelectMode extends BaseMode<DirectSelectState> {
 
     onContextMenu(e: DrawPointerEvent): void {
         e.preventDefault();
+        if (this.sharedVertexMove) {
+            this.cancel();
+            return;
+        }
         if (this.featureDrag.active) {
             this.cancelInteraction();
             return;
@@ -620,36 +721,101 @@ export class DirectSelectMode extends BaseMode<DirectSelectState> {
         this._clearAxisGuides();
 
         // Right-click exits to simple_select
-        if (this.state.featureId) {
+        if (this.state.featureId !== null) {
             this.draw.changeMode('simple_select', { featureIds: [this.state.featureId] });
         } else {
             this.draw.changeMode('simple_select');
         }
     }
 
-    onKeyDown(e: KeyboardEvent): void {
-        if (this.featureDrag.active) {
-            if (e.key === 'Escape') {
-                e.preventDefault();
-                this.cancelInteraction();
-            }
-            return;
+    canCancel(): boolean {
+        return true;
+    }
+
+    cancel(): boolean {
+        if (this.featureDrag.active || (this.sharedVertexMove && this.state.isDragging)) {
+            this.cancelInteraction();
+        } else if (this.state.followingVertex) {
+            this._discardFollowingVertex();
+            this.draw._render();
+        } else if (this.state.moveMode) {
+            this._exitMoveMode(true);
+        } else {
+            this._clearAxisGuides();
+            this.draw.changeMode('simple_select');
         }
+        return true;
+    }
 
-        // Escape cancels move mode or exits to simple_select
-        if (e.key === 'Escape') {
-            e.preventDefault();
+    private hasPointerEdit(): boolean {
+        const { isDragging, followingVertex, moveMode } = this.state;
+        return isDragging || followingVertex !== null || moveMode || this.sharedVertexMove !== null ||
+            this.featureDrag.active || this.moveModeSetupTimer !== null;
+    }
 
-            if (this.state.moveMode) {
-                debugLog('DirectSelectMode.onKeyDown: ESC pressed, canceling move mode');
-                this._exitMoveMode(true); // true = cancel, restore original position
+    cycleKeyboardHandle(direction: 1 | -1): string | null {
+        const { featureId } = this.state;
+        if (featureId === null || this.hasPointerEdit() || !this.draw.selection.isSelected(featureId) ||
+            this.draw.getSelectedIds().length !== 1) return null;
+        const feature = this.draw.get(featureId);
+        const plugin = this.draw._getPlugin('vertex');
+        if (!feature || !plugin) return null;
+        const vertices = this._generateVertexFeatures(feature);
+        if (vertices.length === 0) return null;
+        const active = plugin.state.activeMove;
+        const currentPath = active?.featureId === featureId ? active.coordPath : this.state.coordPath;
+        const current = vertices.findIndex(vertex => vertex.properties.coord_path === currentPath);
+        const index = current < 0 ? (direction === 1 ? 0 : vertices.length - 1)
+            : (current + direction + vertices.length) % vertices.length;
+        const ref = vertexReference(vertices[index]);
+        if (!ref) return null;
+        this.state.hoverPoint = null;
+        plugin.setActiveMoveState({ ...ref, method: 'keyboard' });
+        this.draw._getPlugin('snap')?.clearIndicator();
+        this.draw._render();
+        return `Vertex ${index + 1} of ${vertices.length} selected.`;
+    }
+
+    onNudge(offset: ScreenPoint): boolean {
+        if (this.hasPointerEdit()) return false;
+        const ids = this.draw.getSelectedIds();
+        const { featureId, coordPath } = this.state;
+        const plugin = this.draw._getPlugin('vertex');
+        const active = plugin?.state.activeMove;
+        const path = active?.featureId === featureId ? active.coordPath : coordPath;
+        if (!path || !plugin || featureId === null || ids.length !== 1 || ids[0] !== featureId) {
+            return this.featureDrag.nudge(ids, offset);
+        }
+        const feature = this.draw.get(featureId);
+        const position = feature && vertexPosition(feature.geometry, path);
+        if (!position) return false;
+        const shared = this.draw.options.sharedVertexEditing ? SharedVertexMove.start(this.draw, featureId, position) : null;
+        const destination = nudgePosition(this.map, shared?.anchor ?? position, offset);
+        if (destination) {
+            const { lng, lat } = destination.lngLat;
+            if (shared) {
+                if (shared.move([lng, lat])) {
+                    this.sharedVertexMove = shared;
+                    this.draw._render();
+                    if (this.sharedVertexMove === shared) this._commitVertexDraft();
+                    this.draw._render();
+                }
+                return true;
+            }
+            const preview = this.geometryDraft.start(featureId);
+            if (!preview) return true;
+            if (plugin.updateVertexPosition(featureId, path, lng, lat, { preview, snap: false })) {
+                this._commitGeometryDraft('change_coordinates');
             } else {
-                // Clear axis guides before switching modes
-                this._clearAxisGuides();
-                this.draw.changeMode('simple_select');
+                this.geometryDraft.cancel();
             }
-            return;
+            this.draw._render();
         }
+        return true;
+    }
+
+    onKeyDown(e: KeyboardEvent): void {
+        if (this.featureDrag.active) return;
 
         // Delete key removes selected vertex or feature
         if (e.key === 'Delete' || e.key === 'Backspace') {
@@ -658,13 +824,13 @@ export class DirectSelectMode extends BaseMode<DirectSelectState> {
             const vertexPlugin = this.draw._getPlugin('vertex');
 
             // Check if we're in cursor-following mode (vertex is being moved)
-            if (this.state.cursorFollowing && this.state.followingVertex) {
+            if (this.state.followingVertex) {
                 debugLog('DirectSelectMode.onKeyDown: Delete pressed while following vertex');
                 const { featureId, coordPath } = this.state.followingVertex;
 
                 // Exit cursor-following mode first
-                this.state.cursorFollowing = false;
-                this.state.followingVertex = null;
+                this._clearFollowingVertex();
+                this.sharedVertexMove = null;
 
                 // Now delete the vertex
                 if (vertexPlugin) {
@@ -738,6 +904,11 @@ export class DirectSelectMode extends BaseMode<DirectSelectState> {
         // Return the base feature (will already be in store with active=true)
         // PLUS the vertex, midpoint, angle, and edge length features for rendering
         const vertices = this._generateVertexFeatures(feature);
+        const active = this.draw._getPlugin('vertex')?.state.activeMove;
+        if (active?.method === 'keyboard' && active.featureId === feature.id && this.draw.selection.isSelected(active.featureId)) {
+            const chosen = vertices.find(vertex => vertex.properties.coord_path === active.coordPath);
+            if (chosen) chosen.properties.keyboardSelected = true;
+        }
         const midpoints = this._generateMidpointFeatures(feature);
         const hoverPoint = this.state.hoverPoint ? [this.state.hoverPoint] : [];
 
@@ -774,17 +945,29 @@ export class DirectSelectMode extends BaseMode<DirectSelectState> {
      * @private
      */
     private _dragVertex(e: DrawPointerEvent): void {
-        const vertex = this.state.draggedVertex;
-        if (!vertex) return;
+        const { draggedVertex: vertex, dragStartPoint: start, draggedVertexMoved: moved } = this.state;
+        if (!vertex || !start || (!moved && Math.hypot(e.point.x - start.x, e.point.y - start.y) < 3)) return;
 
         const ref = vertexReference(vertex);
-        const vertexPlugin = this.draw._getPlugin('vertex');
-        if (!ref || !vertexPlugin) return;
-        const { featureId, coordPath } = ref;
-        const preview = this.geometryDraft.start(featureId);
-        if (!preview) return;
+        if (!ref || !this.draw._getPlugin('vertex')) return;
+        if (!this.sharedVertexMove && !this.geometryDraft.start(ref.featureId)) return;
 
         this.state.draggedVertexMoved = true;
+
+        const offset = e.pointerType === 'touch' ? this.touchVertexOffset : null;
+        if (offset) {
+            const point = { x: e.point.x + offset.x, y: e.point.y + offset.y };
+            e = { ...e, point, lngLat: this.map.unproject([point.x, point.y]) };
+        }
+
+        this._updateVertexDraft(ref, e);
+    }
+
+    private _updateVertexDraft({ featureId, coordPath }: FollowingVertex, e: DrawPointerEvent): void {
+        const plugin = this.draw._getPlugin('vertex');
+        const shared = this.sharedVertexMove;
+        const preview = this.geometryDraft.preview;
+        if (!plugin || (!shared && !preview)) return;
 
         // Handle axis guides and snapping
         let finalLngLat = e.lngLat;
@@ -795,13 +978,27 @@ export class DirectSelectMode extends BaseMode<DirectSelectState> {
             finalScreenPoint = snapResult.screenPoint;
         }
 
-        // Update vertex position with snapping
-        vertexPlugin.updateVertexPosition(
+        if (shared) {
+            const { position, snapTarget } = plugin.resolveVertexPosition(finalLngLat, {
+                screenPoint: finalScreenPoint,
+                anchorLng: shared.anchor[0],
+                excludeFeatureIds: shared.ids,
+            });
+            const valid = shared.move(position);
+            if (valid && (snapTarget?.lngLat || snapTarget === null)) {
+                this.draw._getPlugin('snap')?.setTargetIndicator(snapTarget);
+            }
+            this.draw._render();
+            return;
+        }
+
+        if (!preview) return;
+        plugin.updateVertexPosition(
             featureId,
             coordPath,
             finalLngLat.lng,
             finalLngLat.lat,
-            { screenPoint: finalScreenPoint, preview }
+            { screenPoint: finalScreenPoint, preview, anchorLng: this.state.followingVertex?.anchor.lng }
         );
 
         // Update angle and edge length features after vertex movement
@@ -823,7 +1020,7 @@ export class DirectSelectMode extends BaseMode<DirectSelectState> {
             this.state.edgeLengthFeatures = [];
         }
 
-        if (this.state.featureId) {
+        if (this.state.featureId !== null) {
             if (this.measurements.isAngleDisplayEnabled()) {
                 this._updateAngleFeatures(this.state.featureId);
             }
@@ -841,12 +1038,9 @@ export class DirectSelectMode extends BaseMode<DirectSelectState> {
      * @private
      */
     private _completeDrag(): void {
-        this._commitGeometryDraft('change_coordinates');
-
-        if (this.state.draggedVertexMoved) {
-            this._clearAxisGuides();
-        }
-
+        const clearGuides = this.state.draggedVertexMoved || this.sharedVertexMove !== null;
+        this._commitVertexDraft();
+        if (clearGuides) this._clearAxisGuides();
         this.state.draggedVertexMoved = false;
     }
 
@@ -856,31 +1050,25 @@ export class DirectSelectMode extends BaseMode<DirectSelectState> {
      * @private
      */
     private _startFollowingVertex(vertex: EditMapFeature): void {
-        debugLog('DirectSelectMode._startFollowingVertex called');
-
         const vertexRef = vertexReference(vertex);
-        if (!vertexRef) return;
+        if (!vertexRef || !this.draw.selection.isSelected(vertexRef.featureId)) return;
+        const source = this.draw.get(vertexRef.featureId);
+        const coordinates = source && vertexPosition(source.geometry, vertexRef.coordPath);
+        if (!coordinates) return;
+        this.sharedVertexMove = this.draw.options.sharedVertexEditing
+            ? SharedVertexMove.start(this.draw, vertexRef.featureId, coordinates) : null;
+        if (!this.sharedVertexMove && !this.geometryDraft.start(vertexRef.featureId)) return;
+        this._followVertex(vertexRef, coordinates);
+        this.draw._render();
+    }
 
-        this.state.cursorFollowing = true;
-        this.state.followingVertex = vertexRef;
-
-        if (this.draw.axisGuidesEnabled && vertex.properties.meta === 'vertex') {
-            this._initializeAxisGuides(vertex);
-        }
-
-        // Set active move state
-            const vertexPlugin = this.draw._getPlugin('vertex');
-        if (vertexPlugin) {
-            vertexPlugin.setActiveMoveState({
-                ...vertexRef,
-                method: 'click'
-            });
-        }
-
-        // Keep dragPan enabled for cursor-following mode so user can pan while moving vertex
-        // The vertex will continue following the cursor after panning
-        debugLog('DirectSelectMode._startFollowingVertex: DragPan remains enabled for cursor-following');
-        debugLog('DirectSelectMode._startFollowingVertex: Now following', this.state.followingVertex);
+    private _followVertex(vertexRef: FollowingVertex, [lng, lat]: Position): void {
+        this.state.followingVertex = { ...vertexRef, anchor: { lng, lat } };
+        this.state.hoverPoint = null;
+        this.state.lastClickTime = null;
+        this.state.lastClickPoint = null;
+        this.draw._getPlugin('vertex')?.setActiveMoveState({ ...vertexRef, method: 'click' });
+        if (this.draw.axisGuidesEnabled) this._initializeAxisGuidesForCoordPath(vertexRef.featureId, vertexRef.coordPath);
     }
 
     /**
@@ -889,38 +1077,8 @@ export class DirectSelectMode extends BaseMode<DirectSelectState> {
      * @private
      */
     private _updateFollowingVertex(e: DrawPointerEvent): void {
-        if (!this.state.followingVertex) return;
-
-        const { featureId, coordPath } = this.state.followingVertex;
-        const vertexPlugin = this.draw._getPlugin('vertex');
-        if (!vertexPlugin) return;
-        const preview = this.geometryDraft.start(featureId);
-        if (!preview) return;
-
-        // Ensure axis guides are initialized for newly created vertices in cursor-following mode
-        if (this.draw.axisGuidesEnabled && !this.state._axisGuides) {
-            this._initializeAxisGuidesForCoordPath(featureId, coordPath);
-        }
-
-        // Update vertex position with snapping
-        let finalLngLat = e.lngLat;
-        let finalScreenPoint = e.point;
-        if (this.state._axisGuides) {
-            const snapResult = this._applyAxisGuideSnapping(e);
-            finalLngLat = snapResult.lngLat;
-            finalScreenPoint = snapResult.screenPoint;
-        }
-
-        vertexPlugin.updateVertexPosition(
-            featureId,
-            coordPath,
-            finalLngLat.lng,
-            finalLngLat.lat,
-            { screenPoint: finalScreenPoint, preview }
-        );
-        // Update angle and edge length features after vertex movement
-        this._updateAngleFeatures(featureId);
-        this._updateEdgeLengthFeatures(featureId);
+        const vertex = this.state.followingVertex;
+        if (vertex) this._updateVertexDraft(vertex, e);
     }
 
     /**
@@ -934,28 +1092,14 @@ export class DirectSelectMode extends BaseMode<DirectSelectState> {
         // Final update to place at click position
         this._updateFollowingVertex(e);
 
-        // Store the vertex info before clearing state
         const placedVertex = this.state.followingVertex;
+        if (!placedVertex) return;
+        this._clearFollowingVertex();
+        const { featureId, coordPath } = placedVertex;
+        this.draw._getPlugin('vertex')?.setActiveMoveState({ featureId, coordPath, method: 'click' });
 
-        // Exit cursor-following mode
-        this.state.cursorFollowing = false;
-        this.state.followingVertex = null;
-
-        // DON'T clear active move state - keep the vertex selected so user can delete it
-        // The vertex that was just moved should remain selected
-            const vertexPlugin = this.draw._getPlugin('vertex');
-        if (vertexPlugin && placedVertex) {
-            // Re-set the active move state to keep the vertex selected
-            vertexPlugin.setActiveMoveState({
-                featureId: placedVertex.featureId,
-                coordPath: placedVertex.coordPath,
-                method: 'click'
-            });
-        }
-
-        this._commitGeometryDraft('change_coordinates');
-
-        this._clearAxisGuides();
+        this._commitVertexDraft();
+        this.draw._render();
 
         debugLog('DirectSelectMode._placeFollowingVertex: Vertex placed, keeping vertex selected for potential deletion');
     }
@@ -990,11 +1134,14 @@ export class DirectSelectMode extends BaseMode<DirectSelectState> {
         const newPath = parsed.poly === undefined
             ? `${parsed.ring}.${parsed.index + 1}`
             : `${parsed.poly}.${parsed.ring}.${parsed.index + 1}`;
-        this.state.cursorFollowing = true;
-        this.state.followingVertex = { featureId, coordPath: newPath };
+        const coordinates = vertexPosition(preview.geometry, newPath);
+        if (!coordinates) {
+            this.geometryDraft.cancel();
+            return;
+        }
+        this._followVertex({ featureId, coordPath: newPath }, coordinates);
         this._updateAngleFeatures(featureId);
         this._updateEdgeLengthFeatures(featureId);
-        if (this.draw.axisGuidesEnabled) this._initializeAxisGuidesForCoordPath(featureId, newPath);
         this.draw._render();
     }
 
@@ -1018,7 +1165,7 @@ export class DirectSelectMode extends BaseMode<DirectSelectState> {
             return;
         }
 
-        if (!this.state.featureId) return;
+        if (this.state.featureId === null) return;
 
         const feature = this.draw.get(this.state.featureId);
         const geometry = feature?.geometry;
@@ -1129,11 +1276,11 @@ export class DirectSelectMode extends BaseMode<DirectSelectState> {
         const snapPlugin = this.draw._getPlugin('snap');
         if (!snapPlugin) return;
 
-        const excludeIds = new Set();
-        if (this.state.featureId) {
+        const excludeIds = new Set<FeatureId>();
+        if (this.state.featureId !== null) {
             excludeIds.add(this.state.featureId);
         }
-        if (this.state.followingVertex && this.state.followingVertex.featureId) {
+        if (this.state.followingVertex) {
             excludeIds.add(this.state.followingVertex.featureId);
         }
 
@@ -1145,11 +1292,7 @@ export class DirectSelectMode extends BaseMode<DirectSelectState> {
 
         const target = snapPlugin.findSnapTarget(point, this.draw.snapDistance || 12, options);
 
-        if (target && target.lngLat) {
-            snapPlugin.setIndicator(target.lngLat, target.type);
-        } else {
-            snapPlugin.clearIndicator();
-        }
+        snapPlugin.setTargetIndicator(target);
     }
 
     /**
@@ -1321,8 +1464,7 @@ export class DirectSelectMode extends BaseMode<DirectSelectState> {
             this.state._lastFeatureHash = null;
         }
         this.state.moveOriginalCoords = feature.geometry.coordinates;
-        const shape = resizableShape(feature);
-        this.movingCircle = shape?.kind === 'circle' ? shape : null;
+        this.state.hoverPoint = null;
         this.state.moveAnchorOffset = { ...e.lngLat };
         this.state.moveMode = true;
         preview.properties = { ...feature.properties, moveMode: true };
@@ -1338,18 +1480,12 @@ export class DirectSelectMode extends BaseMode<DirectSelectState> {
 
         const dx = e.lngLat.lng - anchor.lng;
         const dy = e.lngLat.lat - anchor.lat;
-        const original = this.draw.get(featureId)?.geometry;
-        if (this.movingCircle && original?.type === 'Polygon') {
-            const moved = translateCircle(original, this.movingCircle, dx, dy);
-            if (!moved) return;
-            preview.geometry = moved.geometry;
-            preview.properties = { ...preview.properties, ...moved.properties };
-        } else {
-            preview.geometry = {
-                type: 'Polygon',
-                coordinates: rings.map(ring => ring.map(([lng, lat, ...rest]) => [lng + dx, lat + dy, ...rest]))
-            };
-        }
+        const original = this.draw.get(featureId);
+        if (!original) return;
+        const moved = translateFeature(original, { lng: dx, lat: dy });
+        // Never commit a previous valid preview when the destination is out of range.
+        preview.geometry = moved?.geometry ?? original.geometry;
+        preview.properties = { ...original.properties, ...moved?.properties, moveMode: true };
         this._updateAngleFeatures(featureId);
         this._updateEdgeLengthFeatures(featureId);
         this.draw._render();
@@ -1364,10 +1500,10 @@ export class DirectSelectMode extends BaseMode<DirectSelectState> {
         this.state.moveOriginalCoords = null;
         if (cancel) this.geometryDraft.cancel();
         else {
-            const { circleCenter, circleRadiusMeters } = this.geometryDraft.preview?.properties ?? {};
-            this._commitGeometryDraft('move', this.movingCircle ? { circleCenter, circleRadiusMeters } : undefined);
+            const { shapeType, circleRadiusMeters } = this.geometryDraft.preview?.properties ?? {};
+            this._commitGeometryDraft('move', shapeType === 'circle' && typeof circleRadiusMeters === 'number'
+                ? { circleRadiusMeters } : undefined);
         }
-        this.movingCircle = null;
 
         this._updateAngleFeatures(featureId);
         this._updateEdgeLengthFeatures(featureId);
@@ -1658,7 +1794,7 @@ export class DirectSelectMode extends BaseMode<DirectSelectState> {
      * @private
      */
     private _updateAngleFeatures(featureId: FeatureId): void {
-        if (!featureId || featureId !== this.state.featureId) return;
+        if (featureId !== this.state.featureId) return;
 
         const feature = this._editingFeature(featureId);
         if (!feature || (feature.geometry.type !== 'Polygon' && feature.geometry.type !== 'MultiPolygon')) return;
@@ -1918,7 +2054,7 @@ export class DirectSelectMode extends BaseMode<DirectSelectState> {
      * @private
      */
     private _updateEdgeLengthFeatures(featureId: FeatureId): void {
-        if (!featureId || featureId !== this.state.featureId) return;
+        if (featureId !== this.state.featureId) return;
 
         const feature = this._editingFeature(featureId);
         if (!feature || (feature.geometry.type !== 'Polygon' && feature.geometry.type !== 'MultiPolygon')) return;
@@ -1978,16 +2114,11 @@ export class DirectSelectMode extends BaseMode<DirectSelectState> {
             }
         };
 
-        const evaluateFeature = (feature: DrawFeature | EditMapFeature | null, explicitId: FeatureId | null = null): void => {
-            if (!feature || !feature.geometry) return;
-
-            const rawId = explicitId || feature.id || feature.properties?.id || feature.properties?.featureId || feature.properties?.parent;
-            if (typeof rawId !== 'string' && typeof rawId !== 'number') return;
-
-            const featureId = typeof rawId === 'number' ? String(rawId) : rawId;
-            if (!featureId || visitedFeatureIds.has(featureId)) return;
+        const evaluateFeature = (featureId: FeatureId): void => {
+            if (visitedFeatureIds.has(featureId)) return;
             visitedFeatureIds.add(featureId);
-
+            const feature = this.draw.get(featureId);
+            if (!feature?.geometry) return;
             const { geometry } = feature;
             if (geometry.type === 'Polygon') {
                 const rings = geometry.coordinates || [];
@@ -2007,33 +2138,12 @@ export class DirectSelectMode extends BaseMode<DirectSelectState> {
             }
         };
 
-        // 1. Prioritize the active feature in DirectSelect mode
-        if (this.state && this.state.featureId) {
-            const activeFeature = this.draw.get(this.state.featureId);
-            evaluateFeature(activeFeature, this.state.featureId);
-        }
+        if (this.state.featureId !== null) evaluateFeature(this.state.featureId);
+        for (const id of this.draw.getSelectedIds()) evaluateFeature(id);
 
-        // 2. Consider any other selected features as a fallback
-        if (this.draw && this.draw.selection && typeof this.draw.selection.getSelectedIds === 'function') {
-            const selectedIds = this.draw.selection.getSelectedIds();
-            selectedIds.forEach((id) => {
-                if (!id || (this.state && this.state.featureId === id)) return;
-                const feature = this.draw.get(id);
-                evaluateFeature(feature, id);
-            });
-        }
-
-        // 3. Ultimate fallback: query rendered features (legacy behaviour)
+        // Rendered edges may be clipped or simplified. Use the stored coordinates and exact ID.
         if (!closestEdge) {
-            const features = queryDrawFeatures(this.draw, point);
-
-            if (logger.enabled) {
-                logger.debug('DirectSelectMode._findEdgeAtPoint: Fallback query found', features.length, 'features');
-            }
-
-            for (const feature of features) {
-                evaluateFeature(feature);
-            }
+            for (const feature of featureHits(this.draw, point, { buffer: 0 })) evaluateFeature(feature.id);
         }
 
         if (logger.enabled) {
@@ -2092,7 +2202,8 @@ export class DirectSelectMode extends BaseMode<DirectSelectState> {
         if (!vertexRef) return;
         const { featureId, coordPath } = vertexRef;
 
-        const feature = this._editingFeature(featureId);
+        const shared = this.sharedVertexMove;
+        const feature = shared ? this.draw.get(featureId) : this._editingFeature(featureId);
         if (!feature || (feature.geometry.type !== 'Polygon' && feature.geometry.type !== 'MultiPolygon')) return;
         const geometry = feature.geometry;
 
@@ -2115,9 +2226,9 @@ export class DirectSelectMode extends BaseMode<DirectSelectState> {
 
         const cachedScreenVertices: GuideVertex[] = [];
         for (let i = 0; i < ring.length - 1; i++) { // Exclude closing duplicate
-            if (i !== vertexIndex) {
+            if (i !== vertexIndex && !shared?.matchesPosition(ring[i])) {
                 const screenPoint = this.map.project({ lng: ring[i][0], lat: ring[i][1] });
-                cachedScreenVertices.push({ x: screenPoint.x, y: screenPoint.y, index: i });
+                cachedScreenVertices.push({ x: screenPoint.x, y: screenPoint.y, index: i, coordinates: ring[i] });
             }
         }
 
@@ -2152,7 +2263,7 @@ export class DirectSelectMode extends BaseMode<DirectSelectState> {
      */
     private _initializeAxisGuidesForCoordPath(featureId: FeatureId, coordPath: string): void {
         try {
-            if (!featureId || !coordPath) return;
+            if (!coordPath) return;
             const feature = this._editingFeature(featureId);
             if (!feature || (feature.geometry.type !== 'Polygon' && feature.geometry.type !== 'MultiPolygon')) return;
             const geometry = feature.geometry;
@@ -2224,7 +2335,11 @@ export class DirectSelectMode extends BaseMode<DirectSelectState> {
         const snapDistancePx = Number.isFinite(guides.snapDistance) ? guides.snapDistance : guides.tolerance;
         let vertexSnapTarget: (GuideVertex & { distance: number }) | null = null;
 
-        for (const vertex of guides.cachedScreenVertices) {
+        const anchorLng = this.sharedVertexMove?.anchor[0] ?? this.state.followingVertex?.anchor.lng;
+        const worldOffset = anchorLng !== undefined ? 360 * Math.round((e.lngLat.lng - anchorLng) / 360) : 0;
+        for (const cached of guides.cachedScreenVertices) {
+            const [lng, lat] = cached.coordinates;
+            const vertex = anchorLng !== undefined ? { ...cached, ...this.map.project({ lng: lng + worldOffset, lat }) } : cached;
             const dx = Math.abs(vertex.x - currentScreen.x);
             const dy = Math.abs(vertex.y - currentScreen.y);
 
@@ -2241,7 +2356,7 @@ export class DirectSelectMode extends BaseMode<DirectSelectState> {
             if (dx <= snapDistancePx && dy <= snapDistancePx) {
                 const dist = Math.sqrt(dx * dx + dy * dy);
                 if (!vertexSnapTarget || dist < vertexSnapTarget.distance) {
-                    vertexSnapTarget = { x: vertex.x, y: vertex.y, index: vertex.index, distance: dist };
+                    vertexSnapTarget = { ...vertex, distance: dist };
                 }
             }
         }

@@ -1,0 +1,15 @@
+{
+  "name": "gpis-draw-pilot-comparison",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "devDependencies": {
+    "@geoman-io/maplibre-geoman-free": "0.10.10",
+    "better-map-draw": "file:better-map-draw-0.1.0-beta.1.tgz",
+    "esbuild": "0.28.2",
+    "maplibre-gl": "6.22.0",
+    "playwright": "1.66.0",
+    "terra-draw": "1.40.0",
+    "terra-draw-maplibre-gl-adapter": "1.5.0"
+  }
+}

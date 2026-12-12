@@ -1,4 +1,6 @@
 import { describe, it, expect, beforeEach } from 'vitest';
+import { FeatureStore } from '../src/core/FeatureStore.js';
+import { SelectionManager } from '../src/core/SelectionManager.js';
 import { VertexPlugin } from '../src/plugins/VertexPlugin.js';
 
 // Unit-test the VertexPlugin geometry mutators directly against a fake draw/map,
@@ -7,13 +9,12 @@ import { VertexPlugin } from '../src/plugins/VertexPlugin.js';
 // most intricate hand-written geometry logic regardless.
 
 function makeFakeDraw({ singleFeatureMode = false } = {}) {
-  const features = new Map();
-  let idc = 1;
+  const store = new FeatureStore();
   const fire = [];
   const fakeMap = {
     // simple linear projection so closestPointOnSegment works deterministically
     project: ([lng, lat]) => ({ x: lng * 100, y: lat * 100 }),
-    unproject: ({ x, y }) => ({ lng: x / 100, lat: y / 100 }),
+    unproject: ([x, y]) => ({ lng: x / 100, lat: y / 100 }),
     getSource: () => null,
     addSource: () => {},
     getLayer: () => null,
@@ -22,18 +23,9 @@ function makeFakeDraw({ singleFeatureMode = false } = {}) {
   const draw = {
     map: fakeMap,
     options: { singleFeatureMode },
-    store: {
-      features,
-      update: (id, update) => features.set(id, { ...features.get(id), ...update }),
-    },
-    get: (id) => features.get(id) || null,
-    add: (f) => {
-      if (draw.options.singleFeatureMode && features.size > 0) features.clear();
-      const id = f.id || `id${idc++}`;
-      features.set(id, { ...f, id });
-      return [id];
-    },
-    delete: (id) => { features.delete(id); },
+    store,
+    selection: new SelectionManager(),
+    get: (id) => store.get(id),
     _render: () => {},
     changeMode: () => {},
     _getPlugin: () => null,
@@ -41,7 +33,7 @@ function makeFakeDraw({ singleFeatureMode = false } = {}) {
     snapMode: 'disabled',
     snapEnabled: false,
   };
-  return { draw, features, fire };
+  return { draw, features: store.features, fire };
 }
 
 function lineFeature(id, coords) {
@@ -88,10 +80,31 @@ describe('VertexPlugin — LineString editing', () => {
     expect(Array.isArray(ids)).toBe(true);
     expect(ids).toHaveLength(2);
     expect(features.has('L')).toBe(false); // original removed
-    const lines = [...features.values()].filter((f) => f.geometry.type === 'LineString');
-    expect(lines).toHaveLength(2);
-    // every produced half is a valid (>=2 point) LineString
-    expect(lines.every((l) => l.geometry.coordinates.length >= 2)).toBe(true);
+    expect(ids.map(id => features.get(id).geometry.coordinates)).toEqual([
+      [[0, 0], [1, 1]], [[1, 1], [1, 1], [2, 2]],
+    ]);
+  });
+
+  it('uses the unprojected cut on a closed 3D line with numeric ID zero', () => {
+    const start = [0, 0, 10];
+    const next = [2, 2, 20];
+    const corner = [4, 2, 30];
+    const original = lineFeature(0, [start, next, corner, start]);
+    const other = lineFeature('0', [[0, 0], [1, 0]]);
+    features.set(original.id, original);
+    features.set(other.id, other);
+    draw.map.project = ([lng, lat]) => ({ x: lng, y: lat ** 2 });
+    draw.map.unproject = ([x, y]) => ({ lng: x, lat: Math.sqrt(y) });
+
+    const cut = [0.5, 1];
+    const ids = plugin.splitLineAtPoint(0, ...cut);
+
+    expect(ids.map(id => features.get(id))).toEqual([
+      lineFeature(ids[0], [start, cut]),
+      lineFeature(ids[1], [cut, next, corner, start]),
+    ]);
+    expect(features.has(0)).toBe(false);
+    expect(features.get('0')).toEqual(other);
   });
 
   it('splitLineAtPoint preserves both halves while restoring singleFeatureMode', () => {

@@ -3,9 +3,20 @@
  * All modes should extend this class
  */
 import { MeasurementOptions } from '../core/MeasurementOptions.js';
-import type { DrawEngine, DrawFeature, DrawPointerEvent } from '../core/types.js';
+import type { DrawEngine, DrawFeature, DrawPointerEvent, ScreenPoint } from '../core/types.js';
+import type { DrawPlacement, LngLat } from '../public-types.js';
 
 export type ModeState = object;
+
+export interface PendingPlacement {
+    step: DrawPlacement;
+    anchor: LngLat;
+}
+
+export function isUnmodifiedPrimaryInput({ originalEvent }: DrawPointerEvent): boolean {
+    return !originalEvent || (originalEvent.button === 0 && !originalEvent.shiftKey &&
+        !originalEvent.ctrlKey && !originalEvent.altKey && !originalEvent.metaKey);
+}
 
 export class BaseMode<State extends ModeState = ModeState> {
     protected draw: DrawEngine;
@@ -40,10 +51,50 @@ export class BaseMode<State extends ModeState = ModeState> {
 
     onGuideOptionsChange(_options?: unknown): void {}
 
+    canFinish(): boolean {
+        return false;
+    }
+
+    canCancel(): boolean {
+        return false;
+    }
+
+    finish(): boolean {
+        return false;
+    }
+
+    cancel(): boolean {
+        return false;
+    }
+
     cancelInteraction(): void {}
+
+    getPendingPlacement(): PendingPlacement | null {
+        return null;
+    }
+
+    validateInteraction(): void {}
+
+    /** Start an eligible touch edit and return a predicate that checks whether it can continue. */
+    onTouchStart(_event: DrawPointerEvent): ((event?: DrawPointerEvent) => boolean) | null {
+        return null;
+    }
 
     getFeaturePreviews(): DrawFeature[] {
         return [];
+    }
+
+    onKeyboardPlace(event: DrawPointerEvent): void {
+        this.onClick(event);
+    }
+
+    /** Claim the arrow when an edit target exists, including when the edit is rejected. */
+    onNudge(_offset: ScreenPoint): boolean {
+        return false;
+    }
+
+    cycleKeyboardHandle(_direction: 1 | -1): string | null {
+        return null;
     }
 
     /**
@@ -62,11 +113,8 @@ export class BaseMode<State extends ModeState = ModeState> {
         // Override in subclass
     }
 
-    /**
-     * Called on mouse down
-     * @param {Object} e - Map event
-     */
-    onMouseDown(_event: DrawPointerEvent): void {
+    /** Return true to suppress the editor's click handling until the next primary mouse press. */
+    onMouseDown(_event: DrawPointerEvent): boolean | void {
         // Override in subclass
     }
 

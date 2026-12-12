@@ -3,12 +3,17 @@
  * Ported from drawCore.js createVertexManager
  */
 
-import { parseCoordPath, cloneCoords, closestPointOnSegment } from '../utils/geometry.js';
+import { parseCoordPath, closestPointOnSegment } from '../utils/geometry.js';
+import { deleteVertex, insertVertex, setVertex, vertexPosition } from '../utils/geometryEdits.js';
+import { splitLineAtSegment } from '../utils/lineSplit.js';
+import type { SegmentCut } from '../utils/lineSplit.js';
 import logger from '../core/logger.js';
-import type { LineString, MultiPolygon, Polygon, Position } from 'geojson';
+import type { Position } from 'geojson';
 import type { Map } from 'maplibre-gl';
-import type { DrawFeature, DrawEngine, ScreenPoint, SnapTarget } from '../core/types.js';
-import type { FeatureId } from '../core/FeatureStore.js';
+import type {
+    DrawFeature, DrawEngine, DrawPointerEvent, ResolvedVertexPosition, ScreenPoint, SnapTarget, VertexPositionOptions,
+} from '../core/types.js';
+import type { DrawFeatureInput, FeatureId } from '../core/FeatureStore.js';
 
 interface ActiveMoveInput {
     featureId: FeatureId;
@@ -35,20 +40,8 @@ interface UpdateVertexOptions {
     screenPoint?: ScreenPoint;
     isDeactivation?: boolean;
     preview?: DrawFeature;
-}
-
-type EditableGeometry = Polygon | MultiPolygon | LineString;
-
-function isEditableGeometry(geometry: DrawFeature['geometry']): geometry is EditableGeometry {
-    return geometry.type === 'Polygon' || geometry.type === 'MultiPolygon' || geometry.type === 'LineString';
-}
-
-function editedGeometry(original: EditableGeometry, coordinates: EditableGeometry['coordinates']): EditableGeometry {
-    switch (original.type) {
-        case 'MultiPolygon': return { type: 'MultiPolygon', coordinates: coordinates as Position[][][] };
-        case 'Polygon': return { type: 'Polygon', coordinates: coordinates as Position[][] };
-        case 'LineString': return { type: 'LineString', coordinates: coordinates as Position[] };
-    }
+    anchorLng?: number;
+    snap?: false;
 }
 
 const ACTIVE_VERTEX_TIMEOUT_MINUTES = 5;
@@ -108,8 +101,8 @@ export class VertexPlugin {
             this.state.activeMove = null;
         }
 
-        if (this.state.activeMove) {
-            this.state.suppressVertexDragUntilMouseup = false;
+        if (this.state.activeMove) this.state.suppressVertexDragUntilMouseup = false;
+        if (this.state.activeMove && this.state.activeMove.method !== 'keyboard') {
             this.state.vertexMoveTimeout = setTimeout(() => {
                 this.setActiveMoveState(null);
                 this.clearActiveVertexHighlight();
@@ -118,12 +111,6 @@ export class VertexPlugin {
                 const snapPlugin = this.draw._getPlugin('snap');
                 if (snapPlugin) {
                     snapPlugin.clearIndicator();
-                }
-
-                try {
-                    this.map.dragPan.enable();
-                } catch (err) {
-                    // Ignore
                 }
             }, ACTIVE_VERTEX_TIMEOUT_MINUTES * 60 * 1000);
         }
@@ -135,6 +122,37 @@ export class VertexPlugin {
      */
     clearActiveMoveState(): void {
         this.setActiveMoveState(null);
+    }
+
+    resolveVertexPosition(
+        { lng, lat }: DrawPointerEvent['lngLat'],
+        { screenPoint, excludeFeatureIds, anchorLng, snap }: VertexPositionOptions,
+    ): ResolvedVertexPosition {
+        const snapMode = typeof this.draw.snapMode === 'string'
+            ? this.draw.snapMode : (this.draw.snapEnabled === false ? 'disabled' : 'normal');
+        let snapTarget: SnapTarget | null | undefined;
+
+        if (snap !== false && snapMode !== 'disabled' && typeof this.map?.project === 'function') {
+            snapTarget = null;
+            try {
+                const snapPlugin = this.draw._getPlugin('snap');
+                if (snapPlugin) {
+                    const distance = typeof this.draw.snapDistance === 'number' && !isNaN(this.draw.snapDistance)
+                        ? this.draw.snapDistance : 12;
+                    const point = screenPoint && typeof screenPoint.x === 'number' && typeof screenPoint.y === 'number'
+                        ? screenPoint : this.map.project([lng, lat]);
+                    if (point && typeof point.x === 'number' && typeof point.y === 'number') {
+                        snapTarget = snapPlugin.findSnapTarget({ x: point.x, y: point.y }, distance, { excludeFeatureIds, snapMode }) ?? null;
+                    }
+                }
+            } catch {
+                snapTarget = null;
+            }
+        }
+
+        const target = snapTarget?.lngLat ?? { lng, lat };
+        const targetLng = anchorLng === undefined ? target.lng : target.lng + 360 * Math.round((anchorLng - target.lng) / 360);
+        return { position: [targetLng, target.lat], snapTarget };
     }
 
     /**
@@ -155,96 +173,20 @@ export class VertexPlugin {
     ): Position | null {
         try {
             const feature = options.preview ?? this.draw.get(featureId);
-            if (!feature || !isEditableGeometry(feature.geometry)) return null;
-            const geomType = feature.geometry.type;
-            const isLine = geomType === 'LineString';
-            const isMulti = geomType === 'MultiPolygon';
-
-            const coords = cloneCoords(feature.geometry.coordinates);
-            const parsed = parseCoordPath(coordPath);
-            if (!parsed) return null;
-
-            const ringIndex = parsed.ring ?? 0;
-            const vertexIndex = parsed.index ?? 0;
-
-            // Resolve the rings-container, then the ring. Polygon/LineString are unchanged
-            // (rings === coords). MultiPolygon adds a parallel branch: rings is the addressed
-            // part's array of rings, so holes (interior rings) keep working per-part.
-            if (isMulti && parsed.poly === undefined) return null;
-            const rings = isMulti ? coords[parsed.poly as number] : coords;
-            // For a LineString the coordinates are a flat [[lng,lat],...] array (synthetic ring 0);
-            // for a Polygon/MultiPolygon they are nested rings. `ring` references the array we mutate.
-            const ring = (isLine ? coords : (Array.isArray(rings) ? rings[ringIndex] : undefined)) as Position[] | undefined;
-            if (!Array.isArray(rings) || !Array.isArray(ring) || !Array.isArray(ring[vertexIndex])) {
-                return null;
-            }
+            const path = parseCoordPath(coordPath);
+            const original = feature?.geometry;
+            if (!original || !path || !vertexPosition(original, path)) return null;
 
             const moveState = options.activeMoveState || this.state.activeMove;
-            let targetLng = lng;
-            let targetLat = lat;
-            let snapTarget: SnapTarget | null = null;
+            const { position, snapTarget } = this.resolveVertexPosition({ lng, lat }, {
+                excludeFeatureIds: [featureId],
+                screenPoint: options.screenPoint,
+                anchorLng: options.anchorLng,
+                snap: moveState || options.anchorLng !== undefined ? options.snap : false,
+            });
 
-            // Try snapping if enabled (honor new snapMode with backward compatibility)
-            const snapMode = (this.draw && typeof this.draw.snapMode === 'string')
-                ? this.draw.snapMode
-                : (this.draw && this.draw.snapEnabled === false ? 'disabled' : 'normal');
-            const shouldSnap = !!(
-                moveState &&
-                this.draw &&
-                snapMode !== 'disabled' &&
-                this.map &&
-                typeof this.map.project === 'function'
-            );
-
-            if (shouldSnap) {
-                try {
-                    const snapPlugin = this.draw._getPlugin('snap');
-                    if (snapPlugin) {
-                        const snapDistance = typeof this.draw.snapDistance === 'number' && !isNaN(this.draw.snapDistance)
-                            ? this.draw.snapDistance
-                            : 12;
-
-                        const screenPoint = options.screenPoint &&
-                            typeof options.screenPoint.x === 'number' &&
-                            typeof options.screenPoint.y === 'number'
-                            ? options.screenPoint
-                            : this.map.project([lng, lat]);
-
-                        if (screenPoint && typeof screenPoint.x === 'number' && typeof screenPoint.y === 'number') {
-                            snapTarget = snapPlugin.findSnapTarget(
-                                { x: screenPoint.x, y: screenPoint.y },
-                                snapDistance,
-                                { excludeFeatureIds: [featureId], snapMode }
-                            );
-                        }
-                    }
-                } catch (err) {
-                    snapTarget = null;
-                }
-            }
-
-            // Use snapped position if found
-            if (snapTarget && snapTarget.lngLat) {
-                targetLng = snapTarget.lngLat.lng;
-                targetLat = snapTarget.lngLat.lat;
-            }
-
-            // Update vertex
-            const position = [targetLng, targetLat, ...ring[vertexIndex].slice(2)];
-            ring[vertexIndex] = position;
-
-            // Polygon rings are closed — keep first/last in sync. LineStrings are open.
-            if (!isLine) {
-                const lastIdx = ring.length - 1;
-                if (vertexIndex === 0) {
-                    ring[lastIdx] = [...position];
-                }
-                if (vertexIndex === lastIdx) {
-                    ring[0] = [...position];
-                }
-            }
-
-            const geometry = editedGeometry(feature.geometry, coords);
+            const geometry = setVertex(original, path, position);
+            if (!geometry) return null;
             if (options.preview) options.preview.geometry = geometry;
             else this.draw.store.update(featureId, { geometry });
 
@@ -252,16 +194,8 @@ export class VertexPlugin {
             this.draw._render();
 
             // Update snap indicator
-            if (snapTarget) {
-                const snapPlugin = this.draw._getPlugin('snap');
-                if (snapPlugin && snapTarget.lngLat) {
-                    snapPlugin.setIndicator(snapTarget.lngLat, snapTarget.type);
-                }
-            } else if (shouldSnap) {
-                const snapPlugin = this.draw._getPlugin('snap');
-                if (snapPlugin) {
-                    snapPlugin.clearIndicator();
-                }
+            if (snapTarget?.lngLat || snapTarget === null) {
+                this.draw._getPlugin('snap')?.setTargetIndicator(snapTarget);
             }
 
             // Update active move state (feature ID stays the same)
@@ -269,7 +203,7 @@ export class VertexPlugin {
                 this.setActiveMoveState({ ...moveState, featureId });
             }
 
-            return [targetLng, targetLat];
+            return position;
         } catch (err) {
             logger.warn('VertexPlugin: failed to update vertex position', err);
             return null;
@@ -285,45 +219,9 @@ export class VertexPlugin {
     deleteVertex(featureId: FeatureId, coordPath: string, preview?: DrawFeature): boolean {
         try {
             const feature = preview ?? this.draw.get(featureId);
-            if (!feature || !isEditableGeometry(feature.geometry)) return false;
-            const geomType = feature.geometry.type;
-            const isLine = geomType === 'LineString';
-            const isMulti = geomType === 'MultiPolygon';
-
-            const parsed = parseCoordPath(coordPath);
-            if (!parsed) return false;
-
-            const ringIndex = parsed.ring ?? 0;
-            const vertexIndex = parsed.index ?? 0;
-            const coords = cloneCoords(feature.geometry.coordinates);
-            if (isMulti && parsed.poly === undefined) return false;
-            const rings = isMulti ? coords[parsed.poly as number] : coords;
-            const ring = (isLine ? coords : (Array.isArray(rings) ? rings[ringIndex] : undefined)) as Position[] | undefined;
-
-            if (!Array.isArray(rings) || !Array.isArray(ring) || !ring[vertexIndex]) {
-                return false;
-            }
-
-            if (isLine) {
-                // A LineString must keep at least 2 vertices.
-                if (ring.length <= 2) return false;
-            } else {
-                // A Polygon/MultiPolygon ring needs at least 3 real vertices (4 incl. the
-                // closing point). A part's last triangle is preserved — removing a whole part
-                // is deferred (v1 scope).
-                if (ring.length <= 4) return false;
-            }
-
-            // Remove vertex
-            ring.splice(vertexIndex, 1);
-
-            // Polygon rings re-close to the first vertex; LineStrings stay open.
-            if (!isLine) {
-                const first = ring[0];
-                ring[ring.length - 1] = [...first];
-            }
-
-            const geometry = editedGeometry(feature.geometry, coords);
+            const path = parseCoordPath(coordPath);
+            const geometry = feature && path && deleteVertex(feature.geometry, path);
+            if (!geometry) return false;
             if (preview) {
                 preview.geometry = geometry;
             } else {
@@ -351,36 +249,9 @@ export class VertexPlugin {
     insertVertex(featureId: FeatureId, coordPath: string, lng: number, lat: number, _t = 0.5, preview?: DrawFeature): boolean {
         try {
             const feature = preview ?? this.draw.get(featureId);
-            if (!feature || !isEditableGeometry(feature.geometry)) return false;
-            const geomType = feature.geometry.type;
-            const isLine = geomType === 'LineString';
-            const isMulti = geomType === 'MultiPolygon';
-
-            const parsed = parseCoordPath(coordPath);
-            if (!parsed) return false;
-
-            const ringIndex = parsed.ring ?? 0;
-            const afterIndex = parsed.index ?? 0;
-            const coords = cloneCoords(feature.geometry.coordinates);
-            if (isMulti && parsed.poly === undefined) return false;
-            const rings = isMulti ? coords[parsed.poly as number] : coords;
-            const ring = (isLine ? coords : (Array.isArray(rings) ? rings[ringIndex] : undefined)) as Position[] | undefined;
-
-            if (!Array.isArray(rings) || !Array.isArray(ring)) {
-                return false;
-            }
-
-            // Insert after the specified index
-            const insertIndex = afterIndex + 1;
-            ring.splice(insertIndex, 0, [lng, lat]);
-
-            // Polygon rings re-close to the first vertex; LineStrings stay open.
-            if (!isLine) {
-                const first = ring[0];
-                ring[ring.length - 1] = [...first];
-            }
-
-            const geometry = editedGeometry(feature.geometry, coords);
+            const path = parseCoordPath(coordPath);
+            const geometry = feature && path && insertVertex(feature.geometry, path, [lng, lat]);
+            if (!geometry) return false;
             if (preview) preview.geometry = geometry;
             else this.draw.store.update(featureId, { geometry });
 
@@ -396,10 +267,8 @@ export class VertexPlugin {
 
     /**
      * Split a LineString feature into two at the point on the line nearest to (lng,lat).
-     * Pure geometry: deletes the original feature and adds two new LineStrings sharing the
-     * split coordinate. Returns the two new feature ids, or null if not a LineString / no
-     * valid split. (Reusable kernel for a future intersection auto-split — call it once per
-     * intersection — but this method itself does NO topology analysis.)
+     * Both new LineStrings share the split coordinate and replace the original in one edit.
+     * Returns the two new feature IDs or null if the split fails.
      * @param {string} featureId
      * @param {number} lng
      * @param {number} lat
@@ -410,52 +279,41 @@ export class VertexPlugin {
             const feature = this.draw.get(featureId);
             if (!feature || feature.geometry?.type !== 'LineString') return null;
 
-            const coords = cloneCoords(feature.geometry.coordinates);
+            const coords = feature.geometry.coordinates;
             if (!Array.isArray(coords) || coords.length < 2) return null;
             if (!this.map || typeof this.map.project !== 'function') return null;
 
             // Find the segment whose closest point to (lng,lat) is nearest in screen space.
-            let best: { point: Position; distance: number; segIndex: number } | null = null;
+            let best: (SegmentCut & { distance: number }) | null = null;
             for (let i = 0; i < coords.length - 1; i++) {
                 const c = closestPointOnSegment([lng, lat], coords[i], coords[i + 1], {
                     project: (position) => this.map.project([position[0], position[1]]),
                     unproject: (point) => this.map.unproject([point.x, point.y]),
                 });
                 if (!best || c.distance < best.distance) {
-                    best = { ...c, segIndex: i };
+                    best = { point: c.point, distance: c.distance, segmentIndex: i, fraction: c.t ?? 0 };
                 }
             }
-            if (!best) return null;
+            const pieces = best && splitLineAtSegment(feature.geometry, best);
+            if (!pieces) return null;
 
-            const splitPt = best.point;
-            const i = best.segIndex;
-            const first = [...coords.slice(0, i + 1), splitPt];
-            const second = [splitPt, ...coords.slice(i + 1)];
-            if (first.length < 2 || second.length < 2) return null;
-
-            const props = feature.properties || {};
-            this.draw.delete(featureId);
-            const singleFeatureMode = Boolean(this.draw.options?.singleFeatureMode);
-            if (this.draw.options) this.draw.options.singleFeatureMode = false;
-            let idA: FeatureId;
-            let idB: FeatureId;
-            try {
-                const a = this.draw.add({ type: 'Feature', properties: { ...props }, geometry: { type: 'LineString', coordinates: first } });
-                const b = this.draw.add({ type: 'Feature', properties: { ...props }, geometry: { type: 'LineString', coordinates: second } });
-                idA = Array.isArray(a) ? a[0] : a;
-                idB = Array.isArray(b) ? b[0] : b;
-            } finally {
-                if (this.draw.options) this.draw.options.singleFeatureMode = singleFeatureMode;
-            }
-
-            this.draw.events.fire('draw.create', {
-                features: [
-                    { type: 'Feature', id: idA, properties: { ...props }, geometry: { type: 'LineString', coordinates: first } },
-                    { type: 'Feature', id: idB, properties: { ...props }, geometry: { type: 'LineString', coordinates: second } }
-                ]
+            const { ids } = this.draw.store.edit(() => {
+                const features = pieces.map(geometry => {
+                    const half = {
+                        type: 'Feature', properties: { ...feature.properties }, geometry
+                    } satisfies DrawFeatureInput;
+                    const id = this.draw.store.add(half);
+                    return { ...half, id, properties: { ...half.properties }, geometry: { ...half.geometry } };
+                });
+                if (!this.draw.store.delete(featureId)) throw new Error('Line to split is missing');
+                return { ids: features.map(({ id }) => id), features };
+            }, ({ features }) => {
+                this.draw.selection.deselect(featureId);
+                this.draw.events.fire('draw.delete', { features: [feature] });
+                this.draw.events.fire('draw.create', { features });
+                this.draw._render();
             });
-            this.draw._render();
-            return [idA, idB];
+            return ids;
         } catch (error) {
             logger.warn('VertexPlugin: failed to split line', error);
             return null;
@@ -475,7 +333,7 @@ export class VertexPlugin {
                 if (points && points.features && points.features.length) {
                     const feature = points.features[0];
                     const props = feature.properties || {};
-                    const featureId = props.parent || props.featureId || props['feature-id'] || props.id;
+                    const featureId = props.parent ?? props.featureId ?? props['feature-id'] ?? props.id;
                     const coordPath = props.coord_path || props['coord-path'];
 
                     if ((typeof featureId === 'string' || typeof featureId === 'number') && typeof coordPath === 'string') {

@@ -10,13 +10,13 @@
  */
 
 import { BaseMode } from './BaseMode.js';
-import { resolveDrawingInput, showDrawingSnap } from './drawingSnap.js';
+import { resolveDrawingInput, showDrawingPreview, showDrawingSnap } from './drawingSnap.js';
 import { commitHole } from './commitHole.js';
-import { closeRing, calculatePolygonAngles, calculateAngleDisplayPosition, calculateEdgeLengths, calculateEdgeDisplayPosition } from '../utils/geometry.js';
+import { closeRing, isValidDrawRing, calculatePolygonAngles, calculateAngleDisplayPosition, calculateEdgeLengths, calculateEdgeDisplayPosition } from '../utils/geometry.js';
 import logger from '../core/logger.js';
 import type { Feature, LineString, Point, Polygon, Position } from 'geojson';
 import type { FeatureId } from '../core/FeatureStore.js';
-import type { DrawFeature, DrawPointerEvent, ScreenPoint } from '../core/types.js';
+import type { DrawFeature, DrawPointerEvent, ScreenPoint, SnapIndicatorFilter, SnapTarget } from '../core/types.js';
 
 interface RectangleVertex {
     screen: ScreenPoint;
@@ -39,6 +39,8 @@ interface DrawRectangleState {
 export class DrawRectangleMode extends BaseMode<DrawRectangleState> {
     private _previewFrame: number | null = null;
     private _onMapMove: (() => void) | null = null;
+    private readonly _acceptSnapIndicator: SnapIndicatorFilter = ({ lng, lat }) =>
+        this.state.vertices.length !== 2 || this._isOnPerpendicular(this._project([lng, lat]));
 
     onSetup(opts: Record<string, unknown> = {}): DrawRectangleState {
         const angleTolerance = typeof opts.angleTolerance === 'number' && opts.angleTolerance
@@ -91,15 +93,22 @@ export class DrawRectangleMode extends BaseMode<DrawRectangleState> {
 
     onClick(e: DrawPointerEvent): void {
         if (this.state.vertices.length >= 3) return;
-        this.state.vertices.push(this._prepareInputPoint(e));
+        const { vertex, snap } = this._prepareInputPoint(e);
+        const previous = this._vertexScreen(this.state.vertices.length - 1);
+        // Projecting a repeated click back to the screen can introduce subpixel roundoff.
+        if (previous && Math.hypot(previous.x - vertex.screen.x, previous.y - vertex.screen.y) < 1e-6) return;
+        this.state.vertices.push(vertex);
         this.state.currentMousePos = null;
+        showDrawingPreview(this.draw, vertex.lngLat, snap, { acceptsPosition: this._acceptSnapIndicator });
         if (this.state.vertices.length === 3) this._finishRectangle();
         this._updatePreview();
         this.draw._render();
     }
 
     onMouseMove(e: DrawPointerEvent): void {
-        this.state.currentMousePos = this._prepareInputPoint(e);
+        const { vertex, snap } = this._prepareInputPoint(e);
+        this.state.currentMousePos = vertex;
+        showDrawingPreview(this.draw, vertex.lngLat, snap, { replayPreview: () => this.onMouseMove(e) });
         if (this.state.vertices.length === 0) return;
 
         if (this._previewFrame === null) {
@@ -120,7 +129,7 @@ export class DrawRectangleMode extends BaseMode<DrawRectangleState> {
         if (this.state.vertices.length >= 3) {
             this._finishRectangle();
         } else {
-            this._cancelDrawing();
+            this.cancel();
         }
     }
 
@@ -147,13 +156,7 @@ export class DrawRectangleMode extends BaseMode<DrawRectangleState> {
             this._undoVertex();
         }
 
-        // Escape cancels drawing
-        if (e.key === 'Escape') {
-            e.preventDefault();
-            this._cancelDrawing();
-        }
-
-        // Enter finishes rectangle
+        // A failed final placement can still be retried with Enter.
         if (e.key === 'Enter' && this.state.vertices.length >= 3) {
             e.preventDefault();
             this._finishRectangle();
@@ -425,7 +428,12 @@ export class DrawRectangleMode extends BaseMode<DrawRectangleState> {
             if (commitHole(this.draw, featureId, ring)) {
                 this._clearDrawing();
                 this.draw.changeMode('direct_select', { featureId });
-            }
+            } else this.state.vertices.pop();
+            return;
+        }
+
+        if (!isValidDrawRing(ring)) {
+            this.state.vertices.pop();
             return;
         }
 
@@ -471,16 +479,17 @@ export class DrawRectangleMode extends BaseMode<DrawRectangleState> {
         }
     }
 
-    /**
-     * Cancel drawing
-     * @private
-     */
-    private _cancelDrawing(): void {
+    canCancel(): boolean {
+        return true;
+    }
+
+    cancel(): boolean {
         const featureId = this.state.featureId;
         this._clearDrawing();
         this.draw._render();
         if (featureId === undefined) this.draw.changeMode('simple_select');
         else this.draw.changeMode('direct_select', { featureId });
+        return true;
     }
 
     private _clearDrawing(): void {
@@ -491,27 +500,27 @@ export class DrawRectangleMode extends BaseMode<DrawRectangleState> {
         this.state.edgeLengthFeatures = [];
     }
 
-    private _prepareInputPoint(e: DrawPointerEvent): RectangleVertex {
+    private _prepareInputPoint(e: DrawPointerEvent): { vertex: RectangleVertex; snap: SnapTarget | null } {
         const { coordinates, snap } = resolveDrawingInput(this.draw, e, this.state.featureId);
         const raw = { x: e.point.x, y: e.point.y };
         const screen = snap?.lngLat ? this._project(coordinates) : raw;
 
         if (this.state.vertices.length !== 2) {
-            showDrawingSnap(this.draw, snap);
-            return { lngLat: coordinates, screen };
+            return { vertex: { lngLat: coordinates, screen }, snap };
         }
 
         const constrained = this._constrainThirdPoint(screen);
-        const acceptsSnap = snap?.lngLat && Math.hypot(constrained.x - screen.x, constrained.y - screen.y) < 1e-6;
-        if (acceptsSnap) {
-            showDrawingSnap(this.draw, snap);
-            return { lngLat: coordinates, screen: constrained };
+        if (snap?.lngLat && this._isOnPerpendicular(screen, constrained)) {
+            return { vertex: { lngLat: coordinates, screen: constrained }, snap };
         }
         // The third point has to stay on the perpendicular through the second vertex.
         const perpendicular = snap?.lngLat ? this._constrainThirdPoint(raw) : constrained;
         const lngLat = this._screenToLngLat(perpendicular);
-        showDrawingSnap(this.draw, null);
-        return { lngLat, screen: perpendicular };
+        return { vertex: { lngLat, screen: perpendicular }, snap: null };
+    }
+
+    private _isOnPerpendicular(point: ScreenPoint, constrained = this._constrainThirdPoint(point)): boolean {
+        return Math.hypot(constrained.x - point.x, constrained.y - point.y) < 1e-6;
     }
 
     /**

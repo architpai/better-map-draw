@@ -16,6 +16,11 @@ beforeEach(() => {
 
 afterEach(() => draw.remove());
 
+function pointer(type, lng, lat) {
+  const [, listener] = map.on.mock.calls.find(([event]) => event === type);
+  listener({ point: { x: lng, y: lat }, lngLat: { lng, lat }, preventDefault() {} });
+}
+
 describe('initialization', () => {
   it('creates an instance', () => expect(draw).toBeDefined());
   it('starts in simple_select mode', () => expect(draw.getMode()).toBe('simple_select'));
@@ -78,9 +83,9 @@ describe('geometry creation events', () => {
     const created = vi.fn();
     draw.on('draw.create', created);
     draw.changeMode('draw_polygon');
-    draw.currentMode.state.vertices = [[0, 0], [1, 0], [1, 1]];
+    for (const [lng, lat] of [[0, 0], [1, 0], [1, 1]]) pointer('click', lng, lat);
 
-    draw.currentMode._finishPolygon();
+    expect(draw.finish()).toBe(true);
 
     expect(created.mock.calls[0][0].features[0]).toMatchObject({
       type: 'Feature',
@@ -92,9 +97,10 @@ describe('geometry creation events', () => {
     const created = vi.fn();
     draw.on('draw.create', created);
     draw.changeMode('draw_line_string');
-    draw.currentMode.state.vertices = [[0, 0], [1, 1]];
+    pointer('click', 0, 0);
+    pointer('click', 1, 1);
 
-    draw.currentMode._finishLine();
+    expect(draw.finish()).toBe(true);
 
     expect(created.mock.calls[0][0].features[0]).toMatchObject({
       type: 'Feature',
@@ -185,8 +191,8 @@ describe('polygon holes', () => {
     draw.on('draw.update', updates);
 
     draw.changeMode('draw_hole', { featureId: id });
-    draw.currentMode.state.vertices = [[2, 2], [2, 4], [4, 4], [4, 2]];
-    draw.currentMode._finishPolygon();
+    for (const [lng, lat] of [[2, 2], [2, 4], [4, 4], [4, 2]]) pointer('click', lng, lat);
+    expect(draw.finish()).toBe(true);
 
     expect(draw.get(id).geometry.coordinates).toHaveLength(2);
     expect(draw.getMode()).toBe('direct_select');
@@ -286,18 +292,13 @@ describe('polygon holes', () => {
     const errors = vi.fn();
     draw.on('draw.error', errors);
     draw.changeMode('draw_hole', { featureId: id });
-    draw.currentMode.state.vertices = [[20, 20], [20, 21], [21, 21], [21, 20]];
-    draw.currentMode._finishPolygon();
+    for (const [lng, lat] of [[20, 20], [20, 21], [21, 21], [21, 20]]) pointer('click', lng, lat);
+    expect(draw.finish()).toBe(false);
 
     expect(draw.get(id).geometry.coordinates).toHaveLength(1);
     expect(draw.getMode()).toBe('draw_hole');
     expect(errors.mock.calls[0][0].code).toBe('hole_outside_polygon');
   });
-
-  function pointer(type, lng, lat) {
-    const [, listener] = map.on.mock.calls.find(([event]) => event === type);
-    listener({ point: { x: lng, y: lat }, lngLat: { lng, lat }, preventDefault() {} });
-  }
 
   it('previews and adds a circular hole to the existing Polygon', () => {
     const [id] = draw.add(polygon);

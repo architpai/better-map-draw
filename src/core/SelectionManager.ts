@@ -55,14 +55,14 @@ export class SelectionManager {
      * @param {string|Array<string>} ids - Feature ID or array of IDs
      */
     deselect(ids?: FeatureId | FeatureId[] | null): void {
-        if (!ids) {
-            this.selectedFeatureIds.clear();
-            this.selectedPoints = null;
+        if (ids == null) {
+            this.clearSelection();
             return;
         }
 
         const idArray = Array.isArray(ids) ? ids : [ids];
         idArray.forEach(id => this.selectedFeatureIds.delete(id));
+        if (this.selectedEdgeRef && idArray.includes(this.selectedEdgeRef.featureId)) this.clearSelectedEdge();
     }
 
     /**
@@ -120,7 +120,7 @@ export class SelectionManager {
      */
     setSelectedEdge(edgeRef: EdgeReference | null): void {
         // Validate edgeRef shape
-        if (edgeRef !== null && (!edgeRef.featureId ||
+        if (edgeRef !== null && (edgeRef.featureId == null ||
             typeof edgeRef.startIdx !== 'number' ||
             typeof edgeRef.endIdx !== 'number')) {
             logger.error('SelectionManager.setSelectedEdge: Invalid edgeRef shape', edgeRef);

@@ -1,6 +1,6 @@
 import { BaseMode } from './BaseMode.js';
-import { resolveDrawingInput, showDrawingSnap } from './drawingSnap.js';
-import { closeRing, calculatePolygonAngles, calculateAngleDisplayPosition, calculateEdgeLengths, calculateEdgeDisplayPosition, calculateGeodesicDistance } from '../utils/geometry.js';
+import { resolveDrawingInput, showDrawingPreview, showDrawingSnap } from './drawingSnap.js';
+import { closeRing, isValidDrawRing, calculatePolygonAngles, calculateAngleDisplayPosition, calculateEdgeLengths, calculateEdgeDisplayPosition, calculateGeodesicDistance } from '../utils/geometry.js';
 import logger from '../core/logger.js';
 import type { Feature, LineString, Point, Polygon, Position } from 'geojson';
 import type { FeatureId } from '../core/FeatureStore.js';
@@ -61,9 +61,14 @@ export class DrawPolygonMode extends BaseMode<DrawPolygonState> {
 
     onClick(e: DrawPointerEvent): void {
         const { coordinates, snap } = resolveDrawingInput(this.draw, e, this.state.featureId);
-        this.state.vertices.push(coordinates);
+        const vertices = this.state.vertices;
+        const previous = vertices[vertices.length - 1];
+        if (previous && previous[0] === coordinates[0] && previous[1] === coordinates[1]) return;
+        // The editor closes the ring on finish. A click back on the start is not another vertex.
+        if (vertices.length && vertices[0][0] === coordinates[0] && vertices[0][1] === coordinates[1]) return;
+        vertices.push(coordinates);
         this.state.currentMousePos = null;
-        showDrawingSnap(this.draw, snap);
+        showDrawingPreview(this.draw, coordinates, snap);
         this._updatePreview();
         this.draw._render();
     }
@@ -71,7 +76,7 @@ export class DrawPolygonMode extends BaseMode<DrawPolygonState> {
     onMouseMove(e: DrawPointerEvent): void {
         const { coordinates, snap } = resolveDrawingInput(this.draw, e, this.state.featureId);
         this.state.currentMousePos = coordinates;
-        showDrawingSnap(this.draw, snap);
+        showDrawingPreview(this.draw, coordinates, snap, { replayPreview: () => this.onMouseMove(e) });
         if (this.state.vertices.length === 0) return;
 
         if (this._previewFrame === null) {
@@ -85,15 +90,8 @@ export class DrawPolygonMode extends BaseMode<DrawPolygonState> {
 
     onContextMenu(e: DrawPointerEvent): void {
         e.preventDefault();
-
-        // Right-click behavior:
-        // - 3+ points: Finish polygon (keep it)
-        // - 1-2 points: Cancel drawing (delete preview)
-        if (this.state.vertices.length >= 3) {
-            this._finishPolygon();
-        } else {
-            this._cancelDrawing();
-        }
+        if (this.canFinish()) this.finish();
+        else this.cancel();
     }
 
     onKeyDown(e: KeyboardEvent): void {
@@ -117,18 +115,6 @@ export class DrawPolygonMode extends BaseMode<DrawPolygonState> {
             e.preventDefault();
             e.stopPropagation();
             this._undoVertex();
-        }
-
-        // Escape cancels drawing
-        if (e.key === 'Escape') {
-            e.preventDefault();
-            this._cancelDrawing();
-        }
-
-        // Enter finishes polygon
-        if (e.key === 'Enter' && this.state.vertices.length >= 3) {
-            e.preventDefault();
-            this._finishPolygon();
         }
     }
 
@@ -331,15 +317,20 @@ export class DrawPolygonMode extends BaseMode<DrawPolygonState> {
         this.draw._render();
     }
 
-    /**
-     * Finish polygon drawing
-     * @private
-     */
-    protected _finishPolygon(): void {
-        if (this.state.vertices.length < 3) return;
+    canFinish(): boolean {
+        return this.state.vertices.length >= 3;
+    }
+
+    canCancel(): boolean {
+        return true;
+    }
+
+    finish(): boolean {
+        if (!this.canFinish()) return false;
 
         // Create final polygon
         const ring = closeRing(this.state.vertices);
+        if (!isValidDrawRing(ring)) return false;
         const feature: Feature<Polygon, Record<string, unknown>> = {
             type: 'Feature',
             geometry: {
@@ -383,15 +374,10 @@ export class DrawPolygonMode extends BaseMode<DrawPolygonState> {
         if (logger.enabled) {
             logger.debug('DrawPolygonMode: current mode', this.draw.getMode());
         }
+        return true;
     }
 
-    /**
-     * Cancel drawing
-     * @private
-     */
-    protected _cancelDrawing(): void {
-        // Clean up
-
+    cancel(): boolean {
         this.state.vertices = [];
         this.state.polygon = null;
         this.state.currentMousePos = null;
@@ -402,6 +388,7 @@ export class DrawPolygonMode extends BaseMode<DrawPolygonState> {
 
         // Exit drawing mode
         this.draw.changeMode('simple_select');
+        return true;
     }
 
     /**

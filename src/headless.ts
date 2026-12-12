@@ -1,6 +1,10 @@
 import type { Feature, LineString, Point, Polygon, Position } from 'geojson';
 import type { FeatureId } from './core/FeatureStore.js';
-import { createCircleFromRadius, rewindRing, ringSelfIntersects, signedRingArea, validateHoleRing } from './utils/geometry.js';
+import { createCircleFromRadius, isValidDrawRing, rewindRing, validateHoleRing } from './utils/geometry.js';
+
+export { createEditSession } from './editSession.js';
+export type { EditCommand, EditResult, EditSession, VertexAddress } from './editSession.js';
+export type { GeometryTransform } from './utils/geometryTransform.js';
 
 export type LngLat = [longitude: number, latitude: number];
 export type DrawShape =
@@ -28,7 +32,7 @@ function path(points: LngLat[], startLongitude?: number): Position[] {
     return result;
 }
 
-/** Construct a completed, ID-addressable GPIS Draw feature without attaching a map. */
+/** Construct a completed, ID-addressable Better Map Draw feature without attaching a map. */
 export function drawFeature(id: FeatureId, shape: DrawShape, properties: Record<string, unknown> = {}):
     Feature<Point | LineString | Polygon, Record<string, unknown>> & { id: FeatureId } {
     let geometry: Point | LineString | Polygon;
@@ -45,7 +49,7 @@ export function drawFeature(id: FeatureId, shape: DrawShape, properties: Record<
         }
         case 'polygon': {
             const outer = rewindRing(path(shape.points));
-            if (outer.length < 4 || signedRingArea(outer) === 0 || ringSelfIntersects(outer))
+            if (!isValidDrawRing(outer))
                 throw new Error('Draw a polygon with at least three distinct vertices and a simple outer ring.');
             const rings = [outer];
             for (const hole of shape.holes ?? []) {

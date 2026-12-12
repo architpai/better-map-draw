@@ -9,16 +9,16 @@ const logger = {
         return enabled;
     },
     debug(...args: unknown[]): void {
-        if (enabled) console.debug('[GPIS Draw]', ...args);
+        if (enabled) console.debug('[Better Map Draw]', ...args);
     },
     info(...args: unknown[]): void {
-        if (enabled) console.info('[GPIS Draw]', ...args);
+        if (enabled) console.info('[Better Map Draw]', ...args);
     },
     warn(...args: unknown[]): void {
-        console.warn('[GPIS Draw]', ...args);
+        console.warn('[Better Map Draw]', ...args);
     },
     error(...args: unknown[]): void {
-        console.error('[GPIS Draw]', ...args);
+        console.error('[Better Map Draw]', ...args);
     }
 };
 

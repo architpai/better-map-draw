@@ -28,11 +28,14 @@ beforeEach(() => {
 afterEach(() => draw.remove());
 
 describe('shape resizing', () => {
-    it('resizes an older circle after reload and saves one edit with its radius', () => {
+    it('resizes an imported circle and saves its radius as one edit', () => {
         const center = [1, 45];
         const edge = [1.01, 45];
         const geometry = createCirclePolygon(center, edge);
-        const [id] = draw.add({ type: 'Feature', id: 0, geometry, properties: { shapeType: 'circle', name: 'buffer' } });
+        const properties = { shapeType: 'circle', circleCenter: center, name: 'buffer' };
+        const [id] = draw.add({ type: 'Feature', id: 0, geometry, properties });
+        expect(draw.get(id).properties).not.toHaveProperty('circleCenter');
+        expect(properties.circleCenter).toEqual(center);
         draw.clearHistory();
         const preview = vi.fn();
         const updates = vi.fn();
@@ -40,6 +43,8 @@ describe('shape resizing', () => {
         draw.on('draw.update', updates);
         expect(draw.canResize(id)).toBe(true);
         draw.changeMode('resize_shape', { featureId: id });
+        const rendered = map.getSource(draw.options.sourcePrefix).setData.mock.lastCall[0].features;
+        expect(rendered.filter(feature => feature.properties.meta === 'circle-center')).toHaveLength(1);
         handle(0);
 
         const grown = [1.02, 45];
@@ -52,8 +57,7 @@ describe('shape resizing', () => {
         mouse('mouseup', grown);
 
         const result = draw.get(id);
-        expect(result.properties.circleCenter[0]).toBeCloseTo(center[0]);
-        expect(result.properties.circleCenter[1]).toBeCloseTo(center[1]);
+        expect(result.properties).not.toHaveProperty('circleCenter');
         expect(result.properties.circleRadiusMeters).toBeCloseTo(radiusMeters);
         expect(result.properties.name).toBe('buffer');
         expect(updates).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ action: 'resize', features: [result] }));
@@ -92,5 +96,76 @@ describe('shape resizing', () => {
         expect(draw.get(id).geometry).toEqual(geometry);
         expect(draw.canUndo()).toBe(false);
         expect(map.dragPan.enable).toHaveBeenCalledOnce();
+    });
+
+    it.each(['invalid', 'stale'])('discards a valid resize preview when the release is %s', release => {
+        const geometry = { type: 'Polygon', coordinates: [[[0, 0], [2, 0], [2, 2], [0, 2], [0, 0]]] };
+        const [id] = draw.add({ type: 'Feature', geometry, properties: { shapeType: 'rectangle' } });
+        draw.clearHistory().changeMode('resize_shape', { featureId: id });
+        const updates = vi.fn();
+        draw.on('draw.update', updates);
+        const source = map.getSource(draw.options.sourcePrefix);
+        const renderedGeometry = () => source.setData.mock.lastCall[0].features.find(feature => feature.id === id).geometry;
+        handle(0);
+        mouse('mousedown', [0, 0]);
+        mouse('mousemove', [-1, -1]);
+        expect(renderedGeometry().coordinates[0][0]).toEqual([-1, -1]);
+
+        if (release === 'stale') draw.select([]);
+        mouse('mouseup', release === 'invalid' ? [3, 3] : [-2, -2]);
+
+        expect(draw.get(id).geometry).toBe(geometry);
+        expect(renderedGeometry()).toEqual(geometry);
+        expect(draw.canUndo()).toBe(false);
+        expect(updates).not.toHaveBeenCalled();
+        expect(map.dragPan.enable).toHaveBeenCalledOnce();
+    });
+});
+
+describe('two-pick resizing', () => {
+    it('places a circle edge without a hover and saves the new radius once', () => {
+        const center = [1, 45];
+        const geometry = createCirclePolygon(center, [1.01, 45]);
+        const [id] = draw.add({ type: 'Feature', geometry, properties: { shapeType: 'circle' } });
+        draw.clearHistory().changeMode('resize_shape', { featureId: id });
+        const updates = vi.fn();
+        draw.on('draw.update', updates);
+        handle(0);
+
+        mouse('click', geometry.coordinates[0][0]);
+        expect(draw.getActionState().placement).toBe('resize_destination');
+        expect(draw.get(id).geometry).toEqual(geometry);
+        expect(draw.canUndo()).toBe(false);
+
+        const destination = [1.02, 45];
+        mouse('click', destination);
+        expect(draw.get(id).properties.circleRadiusMeters).toBeCloseTo(calculateGeodesicDistance(center, destination));
+        expect(updates).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ action: 'resize' }));
+        expect(draw.getActionState().placement).toBeUndefined();
+        expect(draw.undo()).toBe(true);
+        expect(draw.get(id).geometry).toEqual(geometry);
+        expect(draw.canUndo()).toBe(false);
+    });
+
+    it('keeps the handle picked when the destination is invalid after a valid preview', () => {
+        const ring = [[0, 0], [2, 0], [2, 2], [0, 2], [0, 0]];
+        const geometry = { type: 'Polygon', coordinates: [ring] };
+        const [id] = draw.add({ type: 'Feature', geometry, properties: { shapeType: 'rectangle' } });
+        draw.clearHistory().changeMode('resize_shape', { featureId: id });
+        const updates = vi.fn();
+        draw.on('draw.update', updates);
+        handle(0);
+        mouse('click', [0, 0]);
+        mouse('mousemove', [-1, -1]);
+
+        mouse('click', [3, 3]);
+        expect(draw.get(id).geometry).toEqual(geometry);
+        expect(updates).not.toHaveBeenCalled();
+        expect(draw.canUndo()).toBe(false);
+        expect(draw.getActionState().placement).toBe('resize_destination');
+
+        mouse('click', [-2, -1]);
+        expect(draw.get(id).geometry.coordinates[0]).toEqual([[-2, -1], [2, -1], [2, 2], [-2, 2], [-2, -1]]);
+        expect(updates).toHaveBeenCalledOnce();
     });
 });

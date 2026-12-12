@@ -2,7 +2,7 @@ import logger from './logger.js';
 import type { Feature, FeatureCollection, Geometry, LineString, Point } from 'geojson';
 import type { GeoJSONSource, LayerSpecification, Map as MapLibreMap, StyleLayer } from 'maplibre-gl';
 import type { AxisGuideStyle } from '../public-types.js';
-import { snapIndicatorStyles, vertexHighlightStyles } from '../styles/default.js';
+import { cursorPreviewStyles, placementAnchorStyles, snapIndicatorStyles, vertexHighlightStyles } from '../styles/default.js';
 import type { DrawStyle } from '../styles/default.js';
 import type { PointOverlay } from './types.js';
 import type { FeatureId } from './FeatureStore.js';
@@ -92,14 +92,17 @@ export class Renderer {
         private readonly map: MapLibreMap,
         styles: DrawStyle[],
         private readonly sourcePrefix: string,
-        private readonly draw: RendererDraw
+        private readonly draw: RendererDraw,
+        private readonly validateBeforeStyleRestore: () => void,
     ) {
         this.main = createSource(sourcePrefix, sourcePrefix, styles);
         this.overlays = {
             'active-vertex': createSource(`${sourcePrefix}-active-vertex`, sourcePrefix, vertexHighlightStyles),
+            'cursor-preview': createSource(`${sourcePrefix}-cursor-preview`, sourcePrefix, cursorPreviewStyles),
+            'placement-anchor': createSource(`${sourcePrefix}-placement-anchor`, sourcePrefix, placementAnchorStyles),
             'snap-indicator': createSource(`${sourcePrefix}-snap-indicator`, sourcePrefix, snapIndicatorStyles)
         };
-        this.sources = [this.main, this.overlays['active-vertex'], this.overlays['snap-indicator']];
+        this.sources = [this.main, ...Object.values(this.overlays)];
         const layerIds = new Set<string>();
         for (const source of this.sources) {
             for (const { id } of source.layers) {
@@ -132,12 +135,14 @@ export class Renderer {
 
     private reconcileStyle(): void {
         if (!this.active || this.reconciling) return;
-        // isStyleLoaded() waits for tiles too. A parsed style can accept layers while tiles load.
-        const style = this.map.getStyle();
-        if (!style) return;
-
         this.reconciling = true;
         try {
+            this.validateBeforeStyleRestore();
+            if (!this.active) return;
+            // isStyleLoaded() waits for tiles too. A parsed style can accept layers while tiles load.
+            const style = this.map.getStyle();
+            if (!style) return;
+
             for (const source of this.sources) {
                 const current = this.map.getSource(source.id);
                 if (current && current !== source.current) {
@@ -186,7 +191,9 @@ export class Renderer {
     }
 
     setPointOverlay(name: PointOverlay, feature: Feature<Point, RenderProperties> | null): void {
-        this.setData(this.overlays[name], { type: 'FeatureCollection', features: feature ? [feature] : [] });
+        const source = this.overlays[name];
+        if (!feature && source.data.features.length === 0) return;
+        this.setData(source, { type: 'FeatureCollection', features: feature ? [feature] : [] });
     }
 
     setAxisGuideStyle(style: Partial<AxisGuideStyle> = {}): void {
@@ -235,8 +242,12 @@ export class Renderer {
         }
     }
 
-    getLayerIds(): string[] {
-        return this.main.layers.filter(layer => this.ownsLayer(layer.id)).map(layer => layer.id);
+    getLayerIds({ requireAll = false } = {}): string[] {
+        const style = requireAll ? this.map.getStyle() : undefined;
+        if (requireAll && !style) return [];
+        const layers = style && !style.glyphs ? this.main.layers.filter(layer => !requiresGlyphs(layer)) : this.main.layers;
+        const ids = layers.filter(layer => this.ownsLayer(layer.id)).map(layer => layer.id);
+        return requireAll && ids.length !== layers.length ? [] : ids;
     }
 
     ownsSource(id: string): boolean {

@@ -1,31 +1,29 @@
 import { BaseMode } from './BaseMode.js';
 import { FeatureDrag } from './FeatureDrag.js';
-import { SelectionBox } from './SelectionBox.js';
 import { featureHits } from './featureHits.js';
 import type { FeatureId } from '../core/FeatureStore.js';
 import type { DrawFeature, DrawPointerEvent, ScreenPoint } from '../core/types.js';
 
 interface SimpleSelectOptions extends Record<string, unknown> {
     featureIds?: FeatureId[];
+    suppressClick?: boolean;
 }
 
 interface SimpleSelectState {
     lastClick: { featureId: FeatureId; time: number; point: ScreenPoint } | null;
+    suppressClick: boolean;
 }
 
 export class SimpleSelectMode extends BaseMode<SimpleSelectState> {
     private readonly featureDrag = new FeatureDrag(this.draw);
-    private readonly selectionBox = new SelectionBox(this.draw);
-    private suppressBoxClick = false;
 
-    onSetup({ featureIds }: SimpleSelectOptions = {}): SimpleSelectState {
+    onSetup({ featureIds, suppressClick = false }: SimpleSelectOptions = {}): SimpleSelectState {
         if (featureIds?.length) this.draw.selection.select(featureIds);
-        return { lastClick: null };
+        return { lastClick: null, suppressClick };
     }
 
     onStop(): void {
         this.featureDrag.cancel();
-        this.selectionBox.cancel();
     }
 
     getFeaturePreviews(): DrawFeature[] {
@@ -33,20 +31,31 @@ export class SimpleSelectMode extends BaseMode<SimpleSelectState> {
     }
 
     cancelInteraction(): void {
-        this.selectionBox.cancel();
-        if (this.featureDrag.cancel()) this.draw._render();
+        this.cancel();
+    }
+
+    canCancel(): boolean {
+        return this.featureDrag.active;
+    }
+
+    cancel(): boolean {
+        if (!this.featureDrag.cancel()) return false;
+        this.draw._render();
+        return true;
     }
 
     onClick(event: DrawPointerEvent): void {
-        if (this.featureDrag.consumeClick() || this.suppressBoxClick) {
-            this.suppressBoxClick = false;
-            return;
-        }
+        const mouse = event.originalEvent;
+        const touch = event.pointerType === 'touch';
+        if (touch) {
+            if (this.featureDrag.active) return;
+            this.state.lastClick = null;
+        } else if (this.featureDrag.consumeClick() || this.state.suppressClick || mouse?.shiftKey) return;
 
-        const [feature] = featureHits(this.draw, event.point);
+        const [feature] = featureHits(this.draw, event.point, { buffer: touch ? this.draw.options.touchHitBuffer : undefined });
         if (!feature) return;
         const { id: featureId, geometry } = feature;
-        if (event.originalEvent?.shiftKey) {
+        if (mouse?.metaKey || mouse?.ctrlKey) {
             const selected = new Set(this.draw.getSelectedIds());
             if (!selected.delete(featureId)) selected.add(featureId);
             this.state.lastClick = null;
@@ -62,65 +71,69 @@ export class SimpleSelectMode extends BaseMode<SimpleSelectState> {
             return;
         }
 
-        this.state.lastClick = { featureId, time: now, point: { ...event.point } };
-        this.draw.select(featureId);
-        if (geometry.type === 'Polygon' || geometry.type === 'LineString' || geometry.type === 'MultiPolygon') {
+        if (!touch) this.state.lastClick = { featureId, time: now, point: { ...event.point } };
+        const editable = geometry.type === 'Polygon' || geometry.type === 'LineString' || geometry.type === 'MultiPolygon';
+        if (!touch || !editable) this.draw.select(featureId);
+        if (editable) {
             this.draw.changeMode('direct_select', { featureId });
         }
     }
 
     onDblClick(event: DrawPointerEvent): void {
         event.preventDefault();
-        if (event.originalEvent?.shiftKey) return;
+        const mouse = event.originalEvent;
+        if (this.state.suppressClick || mouse?.shiftKey || mouse?.metaKey || mouse?.ctrlKey) return;
         const [feature] = featureHits(this.draw, event.point);
         if (feature?.geometry.type === 'Polygon') {
             this.draw.changeMode('direct_select', { featureId: feature.id, enterMoveMode: true, moveAnchor: event });
         }
     }
 
+    onKeyboardPlace(event: DrawPointerEvent): void {
+        if (this.featureDrag.active) return;
+        const [feature] = featureHits(this.draw, event.point);
+        if (feature) {
+            this.state.lastClick = null;
+            this.draw.select(feature.id);
+        }
+    }
+
+    onNudge(offset: ScreenPoint): boolean {
+        return this.featureDrag.nudge(this.draw.getSelectedIds(), offset);
+    }
+
     onMouseDown(event: DrawPointerEvent): void {
         this.featureDrag.resetClick();
-        this.suppressBoxClick = false;
-        if (this.selectionBox.start(event)) return;
+        this.state.suppressClick = false;
+        this.startFeatureDrag(event);
+    }
 
+    onTouchStart(event: DrawPointerEvent): (() => boolean) | null {
+        this.state.lastClick = null;
+        return this.startFeatureDrag(event, this.draw.options.touchHitBuffer) ? () => this.featureDrag.hasValidTargets : null;
+    }
+
+    private startFeatureDrag(event: DrawPointerEvent, buffer?: number): boolean {
         const selected = this.draw.getSelectedIds().filter(id => this.draw.store.has(id));
-        if (selected.length && featureHits(this.draw, event.point).some(({ id }) => selected.includes(id))) {
+        return selected.length > 0 && featureHits(this.draw, event.point, { buffer }).some(({ id }) => selected.includes(id)) &&
             this.featureDrag.start(selected, event);
-        }
     }
 
     onMouseMove(event: DrawPointerEvent): void {
-        if (this.selectionBox.active) this.selectionBox.move(event.point);
-        else if (this.featureDrag.move(event)) this.draw._render();
+        if (this.featureDrag.move(event)) this.draw._render();
     }
 
     onMouseUp(event: DrawPointerEvent): void {
-        if (this.selectionBox.active) {
-            const ids = this.selectionBox.finish(event);
-            if (ids) {
-                this.suppressBoxClick = true;
-                this.state.lastClick = null;
-                this.draw.select(ids);
-            }
-        } else if (this.featureDrag.finish(event)) {
-            this.draw._render();
-        }
+        if (this.featureDrag.finish(event)) this.draw._render();
     }
 
     onContextMenu(event: DrawPointerEvent): void {
         event.preventDefault();
-        if (this.featureDrag.active || this.selectionBox.active) this.cancelInteraction();
-        else if (this.draw.selection.hasSelection()) this.draw.select([]);
+        if (!this.cancel() && this.draw.selection.hasSelection()) this.draw.select([]);
     }
 
     onKeyDown(event: KeyboardEvent): void {
-        if (this.featureDrag.active || this.selectionBox.active) {
-            if (event.key === 'Escape') {
-                event.preventDefault();
-                this.cancelInteraction();
-            }
-            return;
-        }
+        if (this.featureDrag.active) return;
 
         const selected = this.draw.getSelectedIds();
         if ((event.key === 'Delete' || event.key === 'Backspace') && selected.length) {

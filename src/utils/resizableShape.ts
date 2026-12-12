@@ -1,7 +1,9 @@
 import type { Polygon, Position } from 'geojson';
-import type { Map as MapLibreMap } from 'maplibre-gl';
-import type { DrawFeature, ScreenPoint } from '../core/types.js';
-import { calculateGeodesicDistance, closeRing, createCirclePolygon, validateHoleRing } from './geometry.js';
+import type { DrawFeature } from '../core/FeatureStore.js';
+import { calculateGeodesicDistance, closeRing, createCirclePolygon, listHoles, movePolygon, validateHoleRing } from './geometry.js';
+import type { CoordinateProjection, ScreenPoint } from './geometry.js';
+
+type ShapeFeature = Pick<DrawFeature, 'geometry' | 'properties'>;
 
 export interface CircleShape {
     kind: 'circle';
@@ -10,6 +12,8 @@ export interface CircleShape {
 }
 
 export type ResizableShape = CircleShape | { kind: 'rectangle' };
+
+const circlesByRing = new WeakMap<Position[], CircleShape | null>();
 
 function centerOfCircle(ring: Position[]): Position {
     const radians = Math.PI / 180;
@@ -25,27 +29,43 @@ function centerOfCircle(ring: Position[]): Position {
     return [lng + 360 * Math.round((ring[0][0] - lng) / 360), Math.atan2(z, Math.hypot(x, y)) / radians];
 }
 
-export function resizableShape(feature: DrawFeature | null): ResizableShape | null {
-    if (feature?.geometry.type !== 'Polygon') return null;
-    const [ring] = feature.geometry.coordinates;
-    if (!ring) return null;
-    if (feature.properties.shapeType === 'rectangle' && ring.length === 5) return { kind: 'rectangle' };
-    if (feature.properties.shapeType !== 'circle' || ring.length !== 65) return null;
-
-    const stored = feature.properties.circleCenter;
-    const center = Array.isArray(stored) && stored.length === 2 && stored.every(Number.isFinite)
-        ? [stored[0], stored[1]] : centerOfCircle(ring);
-    const radiusMeters = calculateGeodesicDistance(center, ring[0]);
-    const tolerance = Math.max(0.001, radiusMeters * 0.00001);
-    if (!Number.isFinite(radiusMeters) || radiusMeters <= 0 ||
-        !ring.every(position => Math.abs(calculateGeodesicDistance(center, position) - radiusMeters) <= tolerance)) {
-        return null;
-    }
-    return { kind: 'circle', center, radiusMeters };
+export function circleShape(feature: ShapeFeature | null): CircleShape | null {
+    if (feature?.geometry.type !== 'Polygon' || feature.properties.shapeType !== 'circle') return null;
+    return circleFromRing(feature.geometry.coordinates[0]);
 }
 
-export function circleProperties(center: Position, radiusMeters: number) {
-    return { shapeType: 'circle', circleCenter: center, circleRadiusMeters: radiusMeters };
+export function* circleCenters(feature: ShapeFeature): IterableIterator<Position> {
+    const circle = circleShape(feature);
+    if (circle) yield circle.center;
+    for (const { coordinates } of listHoles(feature.geometry)) {
+        const hole = circleFromRing(coordinates);
+        if (hole) yield hole.center;
+    }
+}
+
+function circleFromRing(ring: Position[] | undefined): CircleShape | null {
+    if (ring?.length !== 65) return null;
+    const cached = circlesByRing.get(ring);
+    if (cached !== undefined) return cached;
+
+    const center = centerOfCircle(ring);
+    const radiusMeters = calculateGeodesicDistance(center, ring[0]);
+    const tolerance = Math.max(0.001, radiusMeters * 0.00001);
+    const circle: CircleShape | null = Number.isFinite(radiusMeters) && radiusMeters > 0 &&
+        ring.every(position => Math.abs(calculateGeodesicDistance(center, position) - radiusMeters) <= tolerance)
+        ? { kind: 'circle', center, radiusMeters } : null;
+    circlesByRing.set(ring, circle);
+    return circle;
+}
+
+export function resizableShape(feature: ShapeFeature | null): ResizableShape | null {
+    if (feature?.geometry.type === 'Polygon' && feature.properties.shapeType === 'rectangle' &&
+        feature.geometry.coordinates[0]?.length === 5) return { kind: 'rectangle' };
+    return circleShape(feature);
+}
+
+export function circleProperties(radiusMeters: number) {
+    return { shapeType: 'circle', circleRadiusMeters: radiusMeters };
 }
 
 export function keepHoles(outer: Position[], holes: Position[][]): Polygon | null {
@@ -61,13 +81,12 @@ export function translateCircle(geometry: Polygon, circle: CircleShape, dx: numb
     const edge = [center[0], center[1] + radiusDegrees];
     const moved = createCirclePolygon(center, edge);
     if (!moved) return null;
-    const holes = geometry.coordinates.slice(1).map(ring =>
-        ring.map(([x, y, ...rest]) => [x + dx, y + dy, ...rest]));
+    const holes = movePolygon(geometry.coordinates.slice(1), dx, dy);
     const next = keepHoles(moved.coordinates[0], holes);
-    return next ? { geometry: next, properties: circleProperties(center, circle.radiusMeters) } : null;
+    return next ? { geometry: next, properties: circleProperties(circle.radiusMeters) } : null;
 }
 
-export function resizeRectangle(map: MapLibreMap, geometry: Polygon, index: number, target: ScreenPoint): Polygon | null {
+export function resizeRectangle(map: CoordinateProjection, geometry: Polygon, index: number, target: ScreenPoint): Polygon | null {
     const [outer, ...holes] = geometry.coordinates;
     const opposite = (index + 2) % 4;
     const next = (index + 1) % 4;

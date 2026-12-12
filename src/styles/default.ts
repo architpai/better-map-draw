@@ -16,16 +16,21 @@ export const defaultStyles = [
         paint: { 'circle-radius': 8, 'circle-color': '#007bff', 'circle-stroke-width': 2, 'circle-stroke-color': '#fff' }
     },
     {
-        id: 'gpis-draw-resize-center',
+        id: 'gpis-draw-circle-center',
         type: 'circle',
-        filter: ['==', 'meta', 'resize-center'],
+        filter: ['==', 'meta', 'circle-center'],
         paint: { 'circle-radius': 4, 'circle-color': '#fff', 'circle-stroke-width': 2, 'circle-stroke-color': '#007bff' }
     },
     {
         id: 'gpis-draw-resize-handle',
         type: 'circle',
         filter: ['==', 'meta', 'resize-handle'],
-        paint: { 'circle-radius': 7, 'circle-color': '#007bff', 'circle-stroke-width': 2, 'circle-stroke-color': '#fff' }
+        paint: {
+            'circle-radius': 7,
+            'circle-color': ['case', ['==', ['get', 'keyboardSelected'], true], '#f97316', '#007bff'],
+            'circle-stroke-width': 2,
+            'circle-stroke-color': '#fff'
+        }
     },
     // Inactive polygon fill
     {
@@ -103,6 +108,13 @@ export const defaultStyles = [
         layout: { 'line-cap': 'round', 'line-join': 'round' },
         paint: { 'line-color': '#007bff', 'line-dasharray': [0.2, 2], 'line-width': 2 }
     },
+    {
+        id: 'gpis-draw-trace-preview',
+        type: 'line',
+        filter: ['==', 'meta', 'trace-preview'],
+        layout: { 'line-cap': 'round', 'line-join': 'round' },
+        paint: { 'line-color': '#f97316', 'line-width': 4 }
+    },
     // Hole drawing preview
     {
         id: 'gpis-draw-hole-draft',
@@ -118,8 +130,10 @@ export const defaultStyles = [
         filter: ['all', ['==', 'meta', 'vertex'], ['==', '$type', 'Point'], ['!=', 'mode', 'static']],
         paint: {
             'circle-radius': 15,
-            'circle-color': '#1fca80ff',
-            'circle-opacity': 0.5
+            'circle-color': ['case', ['==', ['get', 'keyboardSelected'], true], '#f97316', '#1fca80ff'],
+            'circle-opacity': ['case', ['==', ['get', 'keyboardSelected'], true], 1, 0.5],
+            'circle-stroke-width': ['case', ['==', ['get', 'keyboardSelected'], true], 2, 0],
+            'circle-stroke-color': '#fff'
         }
     },
     // // Vertex (inactive)
@@ -137,7 +151,8 @@ export const defaultStyles = [
     {
         id: 'gpis-draw-point-point-stroke-inactive',
         type: 'circle',
-        filter: ['all', ['==', 'active', 'false'], ['==', '$type', 'Point'], ['!=', 'meta', 'vertex'], ['!=', 'mode', 'static']],
+        filter: ['all', ['==', 'active', 'false'], ['==', '$type', 'Point'],
+            ['!in', 'meta', 'vertex', 'circle-center'], ['!=', 'mode', 'static']],
         paint: {
             'circle-radius': 5,
             'circle-color': '#fff',
@@ -396,6 +411,30 @@ export const vertexHighlightStyles = [{
         'circle-stroke-color': '#333333',
         'circle-stroke-width': 2,
         'circle-stroke-opacity': 0.3
+    }
+}] satisfies DrawStyle[];
+
+export const cursorPreviewStyles = [{
+    id: 'gpis-draw-cursor-preview-layer',
+    type: 'circle',
+    paint: {
+        'circle-radius': 6,
+        'circle-color': '#0877d5',
+        'circle-opacity': 0.45,
+        'circle-stroke-width': 2,
+        'circle-stroke-color': '#ffffff'
+    }
+}] satisfies DrawStyle[];
+
+export const placementAnchorStyles = [{
+    id: 'gpis-draw-placement-anchor-layer',
+    type: 'circle',
+    paint: {
+        'circle-radius': 9,
+        'circle-color': '#ffffff',
+        'circle-opacity': 0.45,
+        'circle-stroke-color': '#174ea6',
+        'circle-stroke-width': 3
     }
 }] satisfies DrawStyle[];
 

@@ -1,0 +1,22 @@
+trigger:
+  branches:
+    include:
+      - main
+
+pool:
+  vmImage: ubuntu-24.04
+
+steps:
+  - task: UseNode@1
+    inputs:
+      version: '24.x'
+  - script: npm ci
+    displayName: Install locked dependencies
+  - script: npm run typecheck
+    displayName: Check TypeScript
+  - script: npm test
+    displayName: Run unit tests
+  - script: npm exec -- playwright install --with-deps --only-shell chromium
+    displayName: Install Chromium for package tests
+  - script: npm run test:pack
+    displayName: Build and verify the npm package with MapLibre 5 and 6
