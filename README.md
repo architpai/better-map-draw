@@ -1,133 +1,111 @@
 # Better Map Draw
 
-Better Map Draw adds GeoJSON drawing and editing to MapLibre GL JS. Use it to draw
-points, lines, polygons, rectangles, circles, and holes. You can also move
-features and edit existing MultiPolygons. Your app decides how to save the GeoJSON.
+Draw and edit GeoJSON on a **MapLibre GL JS** map, or run geometry edits in **Node.js**. Trace a boundary, split a parcel, and move shared vertices together. Your app controls where the finished GeoJSON goes.
 
-See the [changelog](CHANGELOG.md) for release notes and the [ISC license](LICENSE) for terms.
+[Try the demo](#try-the-demo) · [Integration guide](docs/integration.md) · [API reference](docs/api.md) · [Headless API](docs/headless.md) · [Changelog](CHANGELOG.md)
 
-## Install the library
+![A survey line splits one parcel into two. The left polygon keeps its original ID and the right polygon gets a new ID.](docs/parcel-split.svg)
 
-Better Map Draw ships as ESM with TypeScript declarations. Its npm peer range for
-MapLibre GL JS is `^5.6.1 || ^6.0.0`.
+A split updates the original parcel and creates a second feature with a copy of its properties. The survey line stays in the collection. One undo restores the original parcel. [Run this example in Node.js](#split-a-parcel-in-nodejs).
 
-In this checkout, use Node.js 24 to build the npm tarball.
+## Try the demo
+
+With Node.js 24 and Python 3 installed, run these commands from a terminal.
+
+```sh
+git clone https://github.com/architpai/better-map-draw.git
+cd better-map-draw
+npm ci
+npm run demo
+```
+
+Open [the local demo](http://127.0.0.1:4173/examples/vanilla/). The demo uses local GeoJSON and needs no map token.
+
+1. Choose **Add example polygon**. Draw a two-point **Line** across it, starting and ending outside the polygon. Choose **Done**.
+2. Choose **Select**. Click the polygon, then Cmd-click the line on macOS or Ctrl-click it on Windows or Linux.
+3. Choose **Split polygon**. Open **Stored GeoJSON** to inspect the two parcels. Try **Undo** and **Redo**.
+
+The [demo walkthrough](docs/demo.md) also covers snapping, touch gestures, keyboard editing, and switching map styles mid-draft.
+
+## What you can build
+
+| Workflow | Tools |
+| --- | --- |
+| Collect features in the field | Draw points, lines, freehand strokes, polygons, rectangles, circles, and holes with mouse or touch. [Keyboard controls](docs/api.md#canvas-keyboard-shortcuts) support placement and editing. |
+| Follow existing boundaries | [Trace a path](docs/integration.md#trace-a-boundary), snap to vertices, edges, intersections, or a grid, and [move shared vertices](docs/api.md#shared-vertex-moves) together. |
+| Edit parcels | [Merge](docs/api.md#merge-polygons), [cut](docs/api.md#cut-a-polygon), or [split](docs/api.md#split-a-polygon) polygons. Combine disjoint areas into an editable MultiPolygon. |
+| Adjust a selection | Box-select or lasso features, move the group, or [rotate and scale](docs/api.md#rotate-and-scale-a-selection) around a pivot. |
+| Process GeoJSON in Node.js | Apply [batches of edits](docs/headless.md#edit-a-feature-collection). A failed command rolls back the batch. A successful change takes one undo step. |
+
+## Install the beta
+
+**0.1.0-beta.1** ships as ESM with TypeScript declarations. The supported MapLibre GL JS range is `^5.6.1 || ^6.0.0`. Build the package from this checkout with Node.js 24.
 
 ```sh
 npm ci
 npm pack
 ```
 
-In your app, install the tarball and MapLibre. Adjust the tarball path for
-your checkout.
+In your application directory, install the resulting tarball and MapLibre. Adjust the path to your checkout. If you already have a compatible MapLibre version, omit the second package.
 
 ```sh
-npm install /path/to/better-map-draw-0.1.0-beta.1.tgz maplibre-gl@5.7.0
+npm install ../better-map-draw/better-map-draw-0.1.0-beta.1.tgz maplibre-gl@5.7.0
 ```
 
-## Draw a polygon
-
-Pass your MapLibre map to `addTo(map)`. Use `on` to read the features when the
-user finishes the polygon.
+## Add a toolbar to an existing map
 
 ```ts
 import type { Map } from 'maplibre-gl';
 import 'maplibre-gl/dist/maplibre-gl.css';
-import GPISDraw from 'better-map-draw';
+import GPISDraw, { GPISDrawControl } from 'better-map-draw';
 
-export function startDrawing(map: Map) {
-	const draw = new GPISDraw().addTo(map);
-	draw.on('draw.create', ({ features }) => console.log(features));
-	draw.changeMode('draw_polygon');
-	return draw;
+export function mountEditor(map: Map) {
+    const draw = new GPISDraw({
+        snapOptions: { enabled: true },
+        sharedVertexEditing: true,
+    });
+    const toolbar = new GPISDrawControl(draw);
+    map.addControl(toolbar, 'top-left');
+
+    draw.on('draw.create', ({ features }) => console.log('Created', features));
+
+    return {
+        draw,
+        exportGeoJSON: () => draw.getAll(),
+        remove: () => map.removeControl(toolbar),
+    };
 }
 ```
 
-Place at least three vertices on the map. With the canvas focused, press
-Space to place each vertex at the center marker. Use the arrows to pan the
-map between placements. Press Enter to finish the polygon.
-Call `draw.getAll()` to read the GeoJSON. Call `draw.remove()` to detach the
-editor. You can call `draw.addTo(map)` again to show the stored features.
+Call `mountEditor(map)`, choose **Polygon**, place at least three vertices, then press Enter or choose **Done**. Call `exportGeoJSON()` on the returned object to get a GeoJSON FeatureCollection. Drafts and editing handles stay out of the export.
 
-## Documentation
+For a [custom toolbar](docs/integration.md#add-done-and-cancel-to-your-toolbar), attach the editor with `draw.addTo(map)` and start a tool with `draw.changeMode('draw_polygon')`.
 
-- Attach a toolbar, load and save features, and configure snapping. [Integration guide](docs/integration.md)
-- Look up constructor options, methods, modes, and events. [API reference](docs/api.md)
-- Create GeoJSON features in Node.js. [Headless API](docs/headless.md)
+## Split a parcel in Node.js
 
-## Run the MapLibre demo
+Run this example as an ES module after installing the beta. Coordinates are in longitude, latitude order.
 
-Run the demo from the project root after `npm ci`. The command builds Better Map Draw
-and starts a local server with Python 3.
+```js
+import { createEditSession, drawFeature } from 'better-map-draw/headless';
 
-```sh
-npm run demo
+const parcel = drawFeature('parcel', {
+    kind: 'polygon',
+    points: [[1, 1], [6, 1], [8, 3], [7, 6], [1, 5]],
+}, { zone: 'residential' });
+const line = drawFeature('survey', { kind: 'line', points: [[4, 0], [4, 7]] });
+const session = createEditSession({ type: 'FeatureCollection', features: [parcel, line] });
+
+const result = session.apply([{ kind: 'splitPolygon', id: 'parcel', lineId: 'survey' }]);
+if (result.kind === 'rejected') throw new Error(result.reason);
+
+const parcels = session.getAll().features.filter(f => f.geometry.type === 'Polygon');
+console.log(parcels.map(f => f.id)); // ['parcel', 'gpis-draw-1']
+session.undo();
 ```
 
-Open [the demo](http://127.0.0.1:4173/examples/vanilla/).
+The side to the left of the directed line keeps the original ID. Reverse the line to keep the ID on the other side. See the [split rules](docs/headless.md#split-a-polygon-in-a-batch) for geometry requirements.
 
-1. Choose **Polygon**. Click at least three points on the map and choose
-   **Done** or press Enter. Choose **Cancel** or press Escape to discard
-   a draft.
-2. Choose **Edit vertices**. Click or tap a vertex, then choose its
-   destination. Open **Stored GeoJSON** to see the result.
-3. Choose **Add example polygon** to load a feature from the app. Choose
-   **Move**, pick an anchor on the polygon, then pick its destination.
-   Pan or pinch between picks, or press Escape to cancel.
-4. With **Enable snapping** checked, start a line near a dashed reference line.
-   Select **Snap to intersections** and move the pointer near the crossing.
-   Choose **Switch map style**. The dark style keeps the reference lines and
-   hides the reference points. Check that you can still snap to the crossing.
-5. Choose **Detach editor**. Switch styles again. The map's reference layers
-   remain visible. Choose **Attach editor** to restore your drawing.
-6. Select **Use the MapLibre toolbar** to try **Done** and **Cancel** on the map.
-   Clear the checkbox to return to the app's buttons. Your drawing stays in place.
-7. Choose **Circle**. Click the center. Move the pointer to preview the radius,
-   then click the edge. Open **Stored GeoJSON** to see the circle as a Polygon.
-   With **Enable snapping** checked, place another feature near the center or outline.
-8. Choose **Resize shape** on the selected circle. Click or tap the blue
-   edge handle, then place it and check the radius. Choose **Undo** or
-   **Redo** to replay the resize.
-9. Select a polygon. Choose **Hole (circle)** and click the center and edge
-   inside the polygon. Use **Hole (polygon)** to place each vertex of a hole.
-   Choose **Done** or press Enter to finish the polygon hole.
-10. Select a line and choose **Extend line**. Click either endpoint. Add at
-    least one vertex, then choose **Done** or press Enter.
-11. Choose **Select**. Cmd-click on macOS or Ctrl-click on Windows and Linux
-    to add or remove features. To select by area, choose **Box select** and
-    click or tap two opposite corners, or drag a box with no modifier key.
-    Shift-drag zooms the map. Use **Move** or drag any selected feature to
-    move the group. [Group selection guide](docs/integration.md#select-and-move-a-group)
-12. On a touch screen, tap a feature to select it. Drag the body, a vertex,
-    or a resize handle with one finger and lift to save. During another drag,
-    put down a second finger and pinch. The map zooms and the editor discards
-    the preview.
-13. With the keyboard, choose **Box select** and press Space at each corner.
-    Pan with the arrows between picks. Nudge the selected features with the
-    arrows, or press `[` or `]` with one feature selected to choose a vertex
-    or resize handle. Press Escape to leave handle editing or clear a selection.
-    [Keyboard guide](docs/integration.md#draw-and-edit-with-the-keyboard)
-14. Select an ordinary feature or group and switch to **Select**. Enter a
-    **Clockwise angle (°)** and **Scale factor**, then choose **Apply about map
-    center**. Undo restores the whole selection's geometry in one step.
-    [Rotate and scale](docs/api.md#rotate-and-scale-a-selection)
-15. Draw two overlapping polygons and choose **Select**. Clear the selection
-    with Escape, then Cmd-click or Ctrl-click the subject first and the cutter
-    second. Check the displayed order and choose **Cut polygon**.
-    [Cut a polygon](docs/integration.md#cut-a-polygon)
-16. Draw a two-point line that runs through an ordinary polygon. In
-    **Select**, pick the polygon and line in either order. Choose **Split
-    polygon** to select the two results. [Split a polygon](docs/integration.md#split-a-polygon)
-17. In multi-feature mode, select two overlapping ordinary polygons and choose
-    **Merge polygons**. The merged area stays selected. [Merge polygons](docs/integration.md#merge-polygons)
-18. Choose **Freehand line**. Drag with the primary mouse button or one finger,
-    then release to save. Undo removes the stroke in one step.
-    [Draw a freehand line](docs/integration.md#draw-a-freehand-line)
-19. Choose **Trace boundary**. Pick two points on the same dashed reference
-    line or polygon ring. Review the route and choose **Done**. On a ring,
-    try **Other route** before saving. [Trace a boundary](docs/integration.md#trace-a-boundary)
-
-## Build and test the package
+## Development
 
 ```sh
 npm ci
@@ -136,35 +114,17 @@ npm test
 npm run build
 ```
 
-The build writes ESM and TypeScript declarations to `dist/`. Run
-`npm run test:watch` to rerun tests as you edit the source.
-
-The project started from MapReferencer `dev` at `215cd4a`.
-
-## Check the packed package
-
-Run these commands from the project root with Node.js 24.
+The build writes ESM and TypeScript declarations to `dist/`. Use `npm run test:watch` while editing. To check the actual tarball in Chromium, run the packed consumer tests.
 
 ```sh
-npm ci
 npm exec -- playwright install --only-shell chromium
 npm run test:pack
 ```
 
-The check packs the current checkout and installs the tarball into fresh
-vanilla and Vite projects with MapLibre GL JS 5.6.1, 5.7.0, 5.24.1, 6.0.0, and 6.22.0.
-It uses npm's default peer resolution. Vite 8.4.2 builds the production app.
-For MapLibre 6, the Vite fixture passes the worker URL from a `?worker&url`
-import to `setWorkerUrl`.
+The suite installs the tarball into vanilla and Vite apps with MapLibre GL JS 5.6.1, 5.7.0, 5.24.1, 6.0.0, and 6.22.0. It checks both entry points, TypeScript declarations, drawing, snapping, touch and keyboard input, style changes, and editor teardown. The Vite fixture loads the MapLibre 6 worker via `?worker&url` and `setWorkerUrl`.
 
-TypeScript checks each consumer in strict mode. The vanilla fixture uses
-NodeNext with `skipLibCheck` because some MapLibre dependencies omit file
-extensions in declaration imports. The Vite fixture uses bundler resolution
-and checks dependency declarations. Node.js also imports both package entry
-points and creates a feature through the headless API.
+## License
 
-Chromium checks drawing and snapping, style replacement mid-draft, and
-repeated toolbar attachments. It tests freehand strokes with a mouse and with
-touch emulation, touch editing, and drawing, Box select, and keyboard nudging.
-The fixtures use local GeoJSON and glyph-free styles and check that host
-layers, sources, and map gestures still work after the editor is removed.
+[ISC](LICENSE) · [Third-party notices](THIRD_PARTY_NOTICES.txt)
+
+The project started from MapReferencer `dev` at `215cd4a`.

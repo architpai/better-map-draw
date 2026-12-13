@@ -1,0 +1,63 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="0 0 1120 350" width="1120" height="350" role="img" aria-labelledby="title desc">
+  <title id="title">Split a parcel with a survey line</title>
+  <desc id="desc">A northbound line crosses one polygon. The western parcel keeps the original ID and the eastern parcel receives a new ID.</desc>
+  <defs>
+    <clipPath id="panel"><rect width="552" height="350" rx="16"/></clipPath>
+    <pattern id="trees" width="22" height="24" patternUnits="userSpaceOnUse">
+      <circle cx="6" cy="7" r="3.5" fill="#c3d8bd"/>
+      <circle cx="17" cy="19" r="3.5" fill="#c3d8bd"/>
+    </pattern>
+    <path id="roads" d="M-30 294H358L600 88M123 -80V425M-20 129L430 65 640 70M390 -80L460 130M365 288L484 418"/>
+    <g id="map">
+      <rect width="552" height="350" fill="#eff0e8"/>
+      <g transform="rotate(-7 276 175)">
+        <path fill="#dce9d5" d="M-40 130H111V285H-40ZM372 292L500 186 640 189V445H512Z"/>
+        <path fill="url(#trees)" d="M-40 130H111V285H-40ZM372 292L500 186 640 189V445H512Z"/>
+        <path fill="none" stroke="#d6d9cf" stroke-width="1.5" d="M-40 209H123M169 -40L189 99M238 -40L256 89M313 -40L329 80M189 295V423M270 295V423M123 266H353L440 192 508 192M448 128L399 153M-20 44H123"/>
+        <path fill="#dedfd5" d="M150 64h27v19h-27zM206 46h21v35h-21zM277 21h29v30h-29zM318 319h26v21h-26zM149 315h21v28h-21zM204 312h40v21h-40zM424 13h38v28h-38zM464 95h23v35h-23zM23 62h62v30H23z"/>
+        <path d="M517 -80C455 66 615 117 530 267S579 401 506 460" stroke="#b9dfe7" stroke-width="54" fill="none"/>
+        <use xlink:href="#roads" fill="none" stroke="#dbded5" stroke-width="19"/>
+        <use xlink:href="#roads" fill="none" stroke="#fffefa" stroke-width="15"/>
+      </g>
+    </g>
+    <path id="parcel" d="M150 266H350L430 198 390 96 150 130Z"/>
+    <g id="corners" stroke="#006c59" fill="#fff" stroke-width="3.5">
+      <circle cx="150" cy="266" r="6"/><circle cx="150" cy="130" r="6"/>
+      <circle cx="350" cy="266" r="6"/><circle cx="430" cy="198" r="6"/><circle cx="390" cy="96" r="6"/>
+    </g>
+    <g id="line" stroke="#c84b17" stroke-width="4">
+      <path d="M270 300V62" stroke-dasharray="9 6"/>
+      <circle cx="270" cy="300" r="6.5" fill="white"/><circle cx="270" cy="62" r="6.5" fill="white"/>
+    </g>
+  </defs>
+  <g font-family="Arial, Helvetica, sans-serif" font-size="20" font-weight="bold" stroke-linejoin="round">
+    <g clip-path="url(#panel)">
+      <use xlink:href="#map"/>
+      <g transform="rotate(-7 276 175)">
+        <use xlink:href="#parcel" stroke="#006c59" fill="#96dac2" stroke-width="4"/>
+        <use xlink:href="#corners"/>
+        <use xlink:href="#line"/>
+      </g>
+      <rect x="18" y="18" width="210" height="42" rx="9" fill="#123737"/>
+      <text x="35" y="46" fill="white">1. Draw a split line</text>
+      <text x="175" y="211" fill="#074d43">Parcel</text>
+    </g>
+    <g transform="translate(568)" clip-path="url(#panel)">
+      <use xlink:href="#map"/>
+      <g transform="rotate(-7 276 175)">
+        <path d="M150 266H270V113L150 130Z" fill="#96dac2" stroke="#006c59" stroke-width="4"/>
+        <path d="M270 266H350L430 198 390 96 270 113Z" fill="#b7cffb" stroke="#325cb5" stroke-width="4"/>
+        <use xlink:href="#line"/>
+        <use xlink:href="#corners"/>
+        <g stroke-width="3.5" fill="white" stroke="#325cb5">
+          <circle cx="350" cy="266" r="6"/><circle cx="430" cy="198" r="6"/><circle cx="390" cy="96" r="6"/>
+          <circle cx="270" cy="113" r="6" stroke="#c84b17"/><circle cx="270" cy="266" r="6" stroke="#c84b17"/>
+        </g>
+      </g>
+      <rect x="18" y="18" width="210" height="42" rx="9" fill="#123737"/>
+      <text x="35" y="46" fill="white">2. Split the parcel</text>
+      <text x="211" y="211" text-anchor="middle" fill="#074d43">Original ID</text>
+      <text x="343" y="188" text-anchor="middle" fill="#1b418c">New ID</text>
+    </g>
+  </g>
+</svg>
