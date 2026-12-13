@@ -126,5 +126,3 @@ The suite installs the tarball into vanilla and Vite apps with MapLibre GL JS 5.
 ## License
 
 [ISC](LICENSE) · [Third-party notices](THIRD_PARTY_NOTICES.txt)
-
-The project started from MapReferencer `dev` at `215cd4a`.
